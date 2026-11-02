@@ -8,3 +8,7 @@ notes/
 
 # internal drafts (submission form answers, reviewer notes, deck sources)
 submission/
+
+# python bytecode
+__pycache__/
+*.pyc
