@@ -40,6 +40,7 @@ use std::time::Instant;
 use riverrun_m31_verifier::client as staged_client;
 use serde_json::{json, Value};
 use solana_sdk::{
+    instruction::Instruction,
     native_token::LAMPORTS_PER_SOL,
     program_pack::Pack,
     pubkey::Pubkey,
@@ -369,19 +370,23 @@ fn withdraw(st: &Relayer, body: &[u8]) -> Reply {
         Err(e) => return fail(&init.label, e, sigs, None),
     }
     let (writes, stages): (Vec<_>, Vec<_>) = rest.iter().partition(|t| t.label.contains("WRITE"));
-    // One WRITE at a time, each confirmed before the next: slower than a batch
-    // on paper, but it is what holds up on a rate-limited public RPC (a batch
-    // there loses its status polls and resends the whole upload).
-    for step in writes {
-        match st.rpc.land(&step.instructions, &st.key, &[]) {
-            Ok(_) => {
-                sent += 1;
-                st.report("uploading", sent, total);
-            }
-            Err(e) => {
-                let closed = close(&mut sigs);
-                return fail(&step.label, e, sigs, Some(closed));
-            }
+    // The WRITEs are independent and idempotent until SEAL, so they go up as one
+    // batch through `land_all_with`: send all, poll statuses, re-sign only what
+    // did not land, up to five rounds. That is the primitive built for a
+    // rate-limited public RPC (skip-preflight, no per-WRITE confirmation round
+    // trip), and it collapses the upload, the bulk of a withdrawal's ~200
+    // transactions, from one serial confirmation each into a few concurrent
+    // rounds. Was: one `land` per WRITE, each confirmed before the next.
+    let write_batch: Vec<Vec<Instruction>> = writes.iter().map(|w| w.instructions.clone()).collect();
+    let base = sent;
+    match st.rpc.land_all_with(&write_batch, &st.key, &mut |n| st.report("uploading", base + n, total)) {
+        Ok(landed) => {
+            sent += landed.len();
+            st.report("uploading", sent, total);
+        }
+        Err(e) => {
+            let closed = close(&mut sigs);
+            return fail("slot WRITE", e, sigs, Some(closed));
         }
     }
     for step in stages {
