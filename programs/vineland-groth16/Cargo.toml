@@ -1,0 +1,18 @@
+[package]
+name = "vineland-groth16"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Vineland's instant lane: a Groth16-over-BN254 verifier program that settles a withdrawal in ONE transaction with the alt_bn128 syscalls, in place of the sovereign lane's 213 staged Circle-STARK transactions."
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "vineland_groth16"
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+solana-program = "=2.2.1"
+# The alt_bn128 pairing/add/mul syscalls. Same crate the host verifier uses.
+solana-bn254 = "=2.2.1"
