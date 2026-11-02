@@ -49,8 +49,10 @@ async function call(method, path, body) {
 export const api = {
   token,
   config: () => call("GET", "/api/config"),
+  price: () => call("GET", "/api/price"),
   status: (wallet) => call("GET", `/api/status${wallet ? `?wallet=${wallet}` : ""}`),
   onboard: (wallet) => call("POST", "/api/onboard", { wallet }),
+  topup: (wallet) => call("POST", "/api/topup", { wallet }),
   depositPrepare: (wallet, count) => call("POST", "/api/deposit/prepare", { wallet, count }),
   depositConfirm: (note, signature) => call("POST", "/api/deposit/confirm", { note, signature }),
   depositKeypair: (count) => call("POST", "/api/deposit", { count }),

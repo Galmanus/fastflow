@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { usePrivy } from "@privy-io/react-auth";
+import { usePrivy, useConnectWallet } from "@privy-io/react-auth";
 import { useCreateWallet, useSignTransaction, useWallets } from "@privy-io/react-auth/solana";
 import { agentsApi, api, b64ToBytes, explorer, sendRaw, short, setAuthProvider, HOSTED } from "./api.js";
 
@@ -16,42 +16,102 @@ export default function App({ privy }) {
 }
 
 function PrivyShell() {
-  const { ready, authenticated, login, logout, user, getAccessToken } = usePrivy();
+  const { ready, authenticated, login, logout, user, getAccessToken, unlinkWallet } = usePrivy();
   setAuthProvider(getAccessToken);
   const { wallets, ready: walletsReady } = useWallets();
   const { createWallet } = useCreateWallet();
   const { signTransaction } = useSignTransaction();
+  const { connectWallet } = useConnectWallet();
   const [walletErr, setWalletErr] = useState("");
+  // The active wallet persists across reloads: a user who picked a connected
+  // wallet should not snap back to the embedded one on refresh.
+  const [activeAddress, setActiveAddressState] = useState(() => {
+    try {
+      return localStorage.getItem("vineland.activeWallet") || "";
+    } catch {
+      return "";
+    }
+  });
+  const setActiveAddress = useCallback((addr) => {
+    setActiveAddressState(addr);
+    try {
+      if (addr) localStorage.setItem("vineland.activeWallet", addr);
+    } catch {
+      /* private window or storage off: selection just does not persist */
+    }
+  }, []);
   const creating = useRef(false);
-  const wallet = wallets?.[0];
-  // The embedded wallet belongs to the account, not the site: a user who already
-  // has one (created on another origin) gets it from linkedAccounts.
-  const linked = user?.linkedAccounts?.find((a) => a.type === "wallet" && a.chainType === "solana");
-  const address = wallet?.address || linked?.address;
 
+  // The embedded wallet belongs to the account (created on login); a user who already
+  // has one from another origin gets it from linkedAccounts. External wallets the user
+  // connects from inside the dashboard show up in `wallets` too.
+  const linked = user?.linkedAccounts?.find((a) => a.type === "wallet" && a.chainType === "solana");
+  const addresses = useMemo(() => {
+    const list = (wallets || []).map((w) => w.address);
+    if (linked?.address && !list.includes(linked.address)) list.push(linked.address);
+    return list;
+  }, [wallets, linked]);
+
+  // Auto-create the embedded wallet once, for an email user who has no wallet yet.
   useEffect(() => {
-    if (!authenticated || !walletsReady || wallet || linked || creating.current) return;
+    if (!authenticated || !walletsReady || (wallets && wallets.length) || linked || creating.current) return;
     creating.current = true;
     createWallet().catch((e) => setWalletErr(e?.message || "could not create the wallet"));
-  }, [authenticated, walletsReady, wallet, linked, createWallet]);
+  }, [authenticated, walletsReady, wallets, linked, createWallet]);
+
+  // Keep an active wallet selected; default to the first available, and never point at a
+  // wallet that was just disconnected.
+  useEffect(() => {
+    if (!addresses.length) return;
+    if (!activeAddress || !addresses.includes(activeAddress)) setActiveAddress(addresses[0]);
+  }, [addresses, activeAddress, setActiveAddress]);
+
+  const activeWallet = (wallets || []).find((w) => w.address === activeAddress) || (wallets || [])[0];
+  const address = (activeWallet && activeWallet.address) || (addresses.includes(activeAddress) ? activeAddress : addresses[0]);
 
   const signer = useMemo(
     () => ({
       kind: "privy",
       async signAndSend(txB64) {
-        if (!wallet) throw new Error("Your wallet is still connecting. Wait a few seconds and try again.");
-        const { signedTransaction } = await signTransaction({ transaction: b64ToBytes(txB64), wallet, chain: "solana:devnet" });
+        if (!activeWallet) throw new Error("Connect or select a wallet first.");
+        const { signedTransaction } = await signTransaction({ transaction: b64ToBytes(txB64), wallet: activeWallet, chain: "solana:devnet" });
         return sendRaw(DEVNET_RPC, signedTransaction);
       },
     }),
-    [wallet, signTransaction],
+    [activeWallet, signTransaction],
   );
+
+  const disconnect = useCallback(
+    async (addr) => {
+      setWalletErr("");
+      try {
+        await unlinkWallet(addr);
+      } catch (e) {
+        setWalletErr(e?.message || "could not disconnect the wallet");
+      }
+    },
+    [unlinkWallet],
+  );
+
   if (!ready) return <Splash text="Loading" />;
   if (!authenticated) return <Landing onLogin={login} authorize={AUTHORIZE} />;
   if (AUTHORIZE) return <Authorize code={USER_CODE} />;
   if (walletErr) return <Splash text={`Wallet error: ${walletErr}. Sign out and in again.`} />;
   if (!address) return <Splash text={walletsReady ? "Creating your Solana wallet" : "Loading your wallet"} />;
-  return <Dashboard address={address} signer={signer} who={user?.email?.address} onLogout={logout} />;
+  return (
+    <Dashboard
+      address={address}
+      signer={signer}
+      who={user?.email?.address}
+      onLogout={logout}
+      wallets={wallets || []}
+      linkedAddress={linked?.address}
+      activeAddress={address}
+      setActiveAddress={setActiveAddress}
+      connectWallet={connectWallet}
+      disconnect={disconnect}
+    />
+  );
 }
 
 function KeypairShell() {
@@ -206,9 +266,11 @@ function Authorize({ code: initial }) {
   );
 }
 
-const PAGES = ["Overview", "Pay", "Top up", "Receipts", "Agents", "Settings"];
+const PAGES = ["Overview", "Pay", "Top up", "Receipts", "Wallets", "Agents", "Settings"];
 
-function Dashboard({ address, signer, who, onLogout }) {
+function Dashboard({ address, signer, who, onLogout, wallets, linkedAddress, activeAddress, setActiveAddress, connectWallet, disconnect }) {
+  // The Wallets page only makes sense in Privy mode (keypair mode is a single fixed wallet).
+  const pages = connectWallet ? PAGES : PAGES.filter((p) => p !== "Wallets");
   const [page, setPage] = useState("Overview");
   const [cfg, setCfg] = useState(null);
   const [st, setSt] = useState(null);
@@ -230,7 +292,7 @@ function Dashboard({ address, signer, who, onLogout }) {
           <Mark /> <span>Vineland</span>
         </div>
         <nav>
-          {PAGES.map((p) => (
+          {pages.map((p) => (
             <button key={p} className={p === page ? "nav on" : "nav"} onClick={() => setPage(p)}>
               {p}
             </button>
@@ -245,6 +307,7 @@ function Dashboard({ address, signer, who, onLogout }) {
         <header className="bar">
           <h2>{page}</h2>
           <div className="who">
+            <PriceStrip />
             <span className="mono">{short(address, 5)}</span>
             {who && <span className="muted">{who}</span>}
             {onLogout && (
@@ -263,6 +326,16 @@ function Dashboard({ address, signer, who, onLogout }) {
         {page === "Pay" && <Pay st={st} address={address} refresh={refresh} />}
         {page === "Top up" && <TopUp st={st} address={address} signer={signer} refresh={refresh} />}
         {page === "Receipts" && <Receipts address={address} />}
+        {page === "Wallets" && (
+          <Wallets
+            wallets={wallets}
+            linkedAddress={linkedAddress}
+            activeAddress={activeAddress}
+            setActiveAddress={setActiveAddress}
+            connectWallet={connectWallet}
+            disconnect={disconnect}
+          />
+        )}
         {page === "Agents" && <Agents cfg={cfg} />}
         {page === "Settings" && <Settings cfg={cfg} st={st} />}
       </section>
@@ -271,6 +344,28 @@ function Dashboard({ address, signer, who, onLogout }) {
 }
 
 // ---- pages ---------------------------------------------------------------------------
+
+// Live SOL/USD from the node (which fetches Pyth), so the browser never hits a third
+// party. USDC is the dollar peg. Shows the person what their money is worth, in dollars.
+function PriceStrip() {
+  const [p, setP] = useState(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => api.price().then((r) => live && setP(r)).catch(() => {});
+    load();
+    const t = setInterval(load, 30000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  if (!p || typeof p.sol_usd !== "number") return null;
+  return (
+    <span className="price-strip mono muted" title="SOL price from Pyth, via the node">
+      SOL ${p.sol_usd.toFixed(2)} · USDC ${Number(p.usdc_usd ?? 1).toFixed(2)}
+    </span>
+  );
+}
 
 function Stat({ label, value, sub }) {
   return (
@@ -358,6 +453,8 @@ function Pay({ st, address, refresh }) {
   const [reference, setReference] = useState("");
   const [job, setJob] = useState(null);
   const [err, setErr] = useState("");
+  const [magic, setMagic] = useState(false);
+  const [cu, setCu] = useState({});
   const ready = st?.wallet?.notes?.ready ?? 0;
   const note = st?.pool?.note_amount ?? 1_000_000;
   const fee = st?.pool?.fee ?? 19_700;
@@ -374,9 +471,19 @@ function Pay({ st, address, refresh }) {
     return () => clearInterval(t);
   }, [job, refresh]);
 
+  // Fetch the real compute-units each milestone transaction burned, straight from the chain.
+  useEffect(() => {
+    const sigs = job?.sigs && typeof job.sigs === "object" ? Object.values(job.sigs) : [];
+    sigs.forEach((sig) => {
+      if (typeof sig !== "string" || cu[sig] !== undefined) return;
+      fetchCU(sig).then((c) => setCu((m) => ({ ...m, [sig]: c }))).catch(() => {});
+    });
+  }, [job?.sigs]);
+
   const submit = async (e) => {
     e.preventDefault();
     setErr("");
+    setCu({});
     try {
       const { job: id } = await api.pay(address, to.trim(), 1, reference.trim());
       setJob({ id, state: "running", stage: "starting" });
@@ -423,6 +530,41 @@ function Pay({ st, address, refresh }) {
             <div style={{ width: `${pct}%` }} />
           </div>
           <div className="muted small">{job.state === "failed" ? `Failed: ${job.error}` : job.stage}</div>
+          <div className="row between" style={{ marginTop: 10 }}>
+            <button type="button" className="btn ghost" onClick={() => setMagic((m) => !m)}>
+              {magic ? "hide the magic" : "⟨ reveal the magic ⟩"}
+            </button>
+            {magic && /verif/i.test(job.stage || "") && job.total ? (
+              <span className="mono muted small">Solana verifying · {job.done} / {job.total} transactions</span>
+            ) : null}
+          </div>
+          {magic && (
+            <div className="mono" style={{ marginTop: 10, background: "#0c0c0c", border: "1px solid #2a2a2a", borderRadius: 10, padding: "16px 18px", fontSize: 13, lineHeight: 1.7, overflowX: "auto" }}>
+              <div style={{ color: "#8a9a8a" }}>vineland · Poseidon2 / M31 · FRI · post-quantum</div>
+              <div style={{ color: "#F5B83E" }}>$ prove --local</div>
+              <div><span style={{ color: "#777" }}>merkle root    </span> {job.root || "…"}</div>
+              <div><span style={{ color: "#777" }}>blinded commit </span> {job.blinded || "…"}  <span style={{ color: "#777" }}># the leaf appears nowhere</span></div>
+              <div><span style={{ color: "#777" }}>nullifier      </span> {job.nullifier || "…"}  <span style={{ color: "#777" }}># spent once</span></div>
+              <div><span style={{ color: "#777" }}>proof size     </span> {job.proof_bytes ? `${job.proof_bytes.toLocaleString()} bytes` : "…"}  <span style={{ color: "#777" }}># binding + membership</span></div>
+              <div style={{ color: "#F5B83E", marginTop: 8 }}>$ verify --on-chain solana:devnet</div>
+              <div><span style={{ color: "#777" }}>progress       </span> {job.total ? `${job.done} / ${job.total} transactions` : "starting…"}  <span style={{ color: "#777" }}># no committee signs off</span></div>
+              {[["create_recipient", "recipient acct"], ["init", "INIT"], ["seal", "SEAL"], ["finalize", "FINALIZE"], ["withdraw", "WITHDRAW → vault pays"], ["close", "CLOSE buffer"]]
+                .filter(([k]) => job.sigs && job.sigs[k])
+                .map(([k, label]) => {
+                  const sig = job.sigs[k];
+                  const c = cu[sig];
+                  return (
+                    <div key={k}>
+                      <span style={{ color: "#777" }}>{label}</span>{"  "}
+                      <a href={explorer("tx", sig)} target="_blank" rel="noreferrer">{short(sig, 6)}</a>
+                      {c != null ? <span style={{ color: "#8a9a8a" }}>  · CU {c.toLocaleString()}</span> : <span style={{ color: "#777" }}>  · CU …</span>}
+                    </div>
+                  );
+                })}
+              {job.state === "paid" && <div style={{ color: "#F5B83E", marginTop: 6 }}>$ done — vault paid the recipient, the payer is absent.</div>}
+              {job.state === "failed" && <div style={{ color: "#c43b2f", marginTop: 6 }}>$ failed — {job.error}</div>}
+            </div>
+          )}
           {receipt && (
             <div className="paid">
               <div>
@@ -448,6 +590,21 @@ function Pay({ st, address, refresh }) {
 
 function Step({ on, done, text }) {
   return <div className={`step ${on ? "on" : ""} ${done ? "done" : ""}`}>{text}</div>;
+}
+
+// Real compute-units a transaction burned, read straight from the Solana devnet RPC.
+async function fetchCU(sig) {
+  try {
+    const r = await fetch(DEVNET_RPC, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [sig, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }] }),
+    });
+    const d = await r.json();
+    return d?.result?.meta?.computeUnitsConsumed ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function TopUp({ st, address, signer, refresh }) {
@@ -480,6 +637,18 @@ function TopUp({ st, address, signer, refresh }) {
     }
     setBusy(false);
   };
+  const topup = async () => {
+    setBusy(true);
+    setLog([]);
+    try {
+      const r = await api.topup(address);
+      add({ text: r.minted ? `Minted ${units(r.minted)} test dollars (devnet demo).` : "Already funded.", sig: r.signature });
+      refresh();
+    } catch (e) {
+      add({ text: `Error: ${e.message}`, error: true });
+    }
+    setBusy(false);
+  };
   return (
     <div className="grid">
       <div className="card wide">
@@ -493,6 +662,10 @@ function TopUp({ st, address, signer, refresh }) {
           <button className="btn primary" disabled={busy || !st?.wallet?.approved} onClick={deposit}>
             {busy ? "Depositing…" : st?.wallet?.approved ? "Deposit" : "Complete KYC first"}
           </button>
+        </div>
+        <div className="row" style={{ marginTop: 10 }}>
+          <span className="muted small">Out of test dollars? This is a devnet demo —</span>
+          <button className="btn" disabled={busy || !st?.wallet?.approved} onClick={topup}>Get test dollars</button>
         </div>
         <ul className="log">
           {log.map((l, i) => (
@@ -730,6 +903,111 @@ curl -s ${base}/api/jobs/<JOB_ID> -H "Authorization: Bearer $VINELAND_TOKEN"`;
         )}
       </div>
       {HOSTED && <ConnectedAgents />}
+    </div>
+  );
+}
+
+function Wallets({ wallets, linkedAddress, activeAddress, setActiveAddress, connectWallet, disconnect }) {
+  const [stat, setStat] = useState({});
+  const [err, setErr] = useState("");
+  const list = wallets || [];
+  const key = list.map((w) => w.address).join(",");
+  const loadStatus = useCallback(() => {
+    list.forEach((w) => {
+      api.status(w.address).then((s) => setStat((m) => ({ ...m, [w.address]: s?.wallet }))).catch(() => {});
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  useEffect(loadStatus, [loadStatus]);
+
+  const onboard = async (addr) => {
+    setErr("");
+    try {
+      await api.onboard(addr);
+      loadStatus();
+    } catch (e) {
+      setErr(e.message);
+    }
+  };
+
+  return (
+    <div className="grid">
+      <div className="card wide">
+        <div className="row between">
+          <div>
+            <div className="label">Your wallets</div>
+            <p className="muted small">
+              Connect the wallets you move money from. Your identity check (KYC) is done once; each wallet you connect is admitted to the
+              on-chain allowlist under it. Switch the active wallet any time; disconnect when you are done.
+            </p>
+          </div>
+          <button className="btn primary" onClick={() => connectWallet && connectWallet()}>
+            Connect a wallet
+          </button>
+        </div>
+        {err && <div className="alert">{err}</div>}
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Wallet</th>
+                <th>Type</th>
+                <th>KYC</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.length === 0 && (
+                <tr>
+                  <td colSpan="4" className="muted">
+                    No wallet connected yet. Connect one to move money privately.
+                  </td>
+                </tr>
+              )}
+              {list.map((w) => {
+                const isActive = w.address === activeAddress;
+                const isEmbedded = w.address === linkedAddress;
+                const approved = stat[w.address]?.approved;
+                return (
+                  <tr key={w.address}>
+                    <td className="mono">
+                      {short(w.address, 6)} {isActive && <span className="pill gold">active</span>}
+                    </td>
+                    <td>{isEmbedded ? "account (embedded)" : "connected"}</td>
+                    <td>
+                      {approved === undefined ? (
+                        "…"
+                      ) : approved ? (
+                        <span className="ok">verified</span>
+                      ) : (
+                        <button className="link" onClick={() => onboard(w.address)}>
+                          approve for deposits
+                        </button>
+                      )}
+                    </td>
+                    <td className="row">
+                      {!isActive && (
+                        <button className="btn" onClick={() => setActiveAddress(w.address)}>
+                          Use
+                        </button>
+                      )}
+                      {!isEmbedded && disconnect && (
+                        <button className="btn ghost" onClick={() => disconnect(w.address)}>
+                          Disconnect
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted small">
+          The account's embedded wallet stays with your login. External wallets (Phantom, Solflare) you connect here operate independently and
+          can be disconnected at any time without touching your identity.
+        </p>
+      </div>
     </div>
   );
 }
