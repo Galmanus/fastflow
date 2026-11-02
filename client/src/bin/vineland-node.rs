@@ -267,6 +267,12 @@ struct Job {
     paid_notes: usize,
     notes: usize,
     error: Option<String>,
+    // Real proof artifacts, surfaced for the dashboard's "reveal the magic" terminal.
+    root: String,
+    nullifier: String,
+    blinded: String,
+    proof_bytes: usize,
+    sigs: Value,
     receipts: Vec<Receipt>,
 }
 
@@ -505,8 +511,10 @@ fn handle(node: &Arc<Node>, mut req: Request) {
 
     let reply = match (req.method(), path.as_str()) {
         (Method::Get, "/api/config") => config(node),
+        (Method::Get, "/api/price") => price(node),
         (Method::Get, "/api/status") => status(node, &user, query.get("wallet").map(String::as_str)),
         (Method::Post, "/api/onboard") => onboard(node, &user, &body),
+        (Method::Post, "/api/topup") => topup(node, &user, &body),
         (Method::Post, "/api/deposit/prepare") => deposit_prepare(node, &user, &body),
         (Method::Post, "/api/deposit/confirm") => deposit_confirm(node, &user, &body),
         (Method::Post, "/api/deposit") => deposit_keypair(node, &user, &body),
@@ -595,6 +603,40 @@ fn config(node: &Node) -> Reply {
     )
 }
 
+/// SOL/USD, fetched by the node so the browser never touches a third-party price API
+/// (a privacy property for the dashboard). USDC is the dollar peg. CoinGecko gives USD
+/// directly; Binance (SOL/USDT ≈ USD) is the fallback. Both keyless. (Pyth Hermes now
+/// requires an API key, so it is not used here.)
+fn price(_node: &Node) -> Reply {
+    let Ok(http) = reqwest::blocking::Client::builder().timeout(Duration::from_secs(5)).build() else {
+        return refuse(502, "price client");
+    };
+    // CoinGecko: {"solana":{"usd":123.45}}
+    let cg = http
+        .get("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd")
+        .send()
+        .ok()
+        .and_then(|r| r.json::<Value>().ok())
+        .and_then(|v| v["solana"]["usd"].as_f64());
+    let (sol_usd, source) = match cg {
+        Some(s) => (Some(s), "coingecko"),
+        None => {
+            // Binance fallback: {"symbol":"SOLUSDT","price":"123.45"}
+            let b = http
+                .get("https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT")
+                .send()
+                .ok()
+                .and_then(|r| r.json::<Value>().ok())
+                .and_then(|v| v["price"].as_str().and_then(|s| s.parse::<f64>().ok()));
+            (b, "binance")
+        }
+    };
+    match sol_usd {
+        Some(s) => (200, json!({ "sol_usd": s, "usdc_usd": 1.0, "source": source })),
+        None => refuse(502, "price feed unavailable"),
+    }
+}
+
 fn relayer_get(node: &Node, path: &str) -> Option<Value> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(5))
@@ -674,36 +716,69 @@ fn status(node: &Node, user: &str, wallet: Option<&str>) -> Reply {
 fn onboard(node: &Node, user: &str, body: &Value) -> Reply {
     let Some(op) = node.operator.as_ref() else { return refuse(403, "this node has no operator key") };
     let _g = node.onboard_lock.lock().unwrap();
-    let ledger = node.store.dir.join("onboarded.json");
-    let mut done: Vec<String> = std::fs::read(&ledger).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    if node.privy.is_some() {
-        // A hosted demo grants test dollars and fee SOL once per signed-in user.
-        if done.iter().any(|u| u == user) {
-            return refuse(409, "this account was already approved");
-        }
-        done.push(user.to_string());
-    }
+    let _ = user; // one verified identity may admit several wallets; each is admitted on its own
     let w = match wallet_of(node, body["wallet"].as_str()) {
         Ok(w) => w,
         Err(e) => return refuse(400, e),
     };
+    // A wallet gets the devnet welcome grant (free test dollars) the first time it is
+    // admitted to the allowlist, so every wallet a verified identity connects can be
+    // tried. Test dollars are free devnet tokens; real USDC is never minted. Fee SOL is
+    // topped up only when the wallet is short, so an already-funded wallet drains nothing.
+    let newly = !node.rpc.exists(&v2::allow_address(&node.pool, &w)).unwrap_or(false);
     let mut ixs = vec![];
-    if !node.rpc.exists(&v2::allow_address(&node.pool, &w)).unwrap_or(false) {
+    if newly {
         ixs.push(v2::allow_ix(&node.pool, &op.pubkey(), &w));
     }
-    ixs.push(system_instruction::transfer(&op.pubkey(), &w, GRANT_LAMPORTS));
+    if node.rpc.client.get_balance(&w).unwrap_or(0) < GRANT_LAMPORTS {
+        ixs.push(system_instruction::transfer(&op.pubkey(), &w, GRANT_LAMPORTS));
+    }
     let token = v2::ata(&w, &node.mint);
     if !node.rpc.exists(&token).unwrap_or(false) {
         ixs.push(v2::create_ata_ix(&op.pubkey(), &w, &node.mint));
     }
-    ixs.push(spl_token::instruction::mint_to(&spl_token::id(), &node.mint, &token, &op.pubkey(), &[], GRANT_NOTES * NOTE_AMOUNT).unwrap());
+    if newly {
+        ixs.push(spl_token::instruction::mint_to(&spl_token::id(), &node.mint, &token, &op.pubkey(), &[], GRANT_NOTES * NOTE_AMOUNT).unwrap());
+    }
+    if ixs.is_empty() {
+        return (200, json!({ "approved": w.to_string(), "test_dollars": 0, "note": "already set up" }));
+    }
     match node.rpc.land(&ixs, op, &[]) {
-        Ok((sig, _)) => {
-            if node.privy.is_some() {
-                let _ = write_private(&ledger, serde_json::to_string(&done).unwrap().as_bytes());
-            }
-            (200, json!({ "signature": sig.to_string(), "approved": w.to_string(), "test_dollars": GRANT_NOTES * NOTE_AMOUNT }))
-        }
+        Ok((sig, _)) => (200, json!({ "signature": sig.to_string(), "approved": w.to_string(), "test_dollars": if newly { GRANT_NOTES * NOTE_AMOUNT } else { 0 } })),
+        Err(e) => refuse(502, v2::explain(e.lines().next().unwrap_or(&e))),
+    }
+}
+
+/// Demo operator: refill a wallet that is already approved with devnet test dollars (and
+/// fee SOL if it is short), capped at the welcome grant so it cannot be minted without
+/// bound. Real USDC is never minted; this is the devnet faucet for the hosted demo.
+fn topup(node: &Node, _user: &str, body: &Value) -> Reply {
+    let Some(op) = node.operator.as_ref() else { return refuse(403, "this node has no operator key") };
+    let _g = node.onboard_lock.lock().unwrap();
+    let w = match wallet_of(node, body["wallet"].as_str()) {
+        Ok(w) => w,
+        Err(e) => return refuse(400, e),
+    };
+    if !node.rpc.exists(&v2::allow_address(&node.pool, &w)).unwrap_or(false) {
+        return refuse(400, "this wallet is not approved yet; complete KYC first");
+    }
+    let token = v2::ata(&w, &node.mint);
+    let bal = node.rpc.token_balance(&token).ok().flatten().unwrap_or(0);
+    let cap = GRANT_NOTES * NOTE_AMOUNT;
+    if bal >= cap {
+        return (200, json!({ "minted": 0, "test_dollars": bal, "note": "already funded" }));
+    }
+    let mut ixs = vec![];
+    if node.rpc.client.get_balance(&w).unwrap_or(0) < GRANT_LAMPORTS {
+        ixs.push(system_instruction::transfer(&op.pubkey(), &w, GRANT_LAMPORTS));
+    }
+    if !node.rpc.exists(&token).unwrap_or(false) {
+        ixs.push(v2::create_ata_ix(&op.pubkey(), &w, &node.mint));
+    }
+    let amt = cap - bal;
+    ixs.push(spl_token::instruction::mint_to(&spl_token::id(), &node.mint, &token, &op.pubkey(), &[], amt).unwrap());
+    match node.rpc.land(&ixs, op, &[]) {
+        Ok((sig, _)) => (200, json!({ "signature": sig.to_string(), "minted": amt, "test_dollars": cap })),
         Err(e) => refuse(502, v2::explain(e.lines().next().unwrap_or(&e))),
     }
 }
@@ -862,6 +937,12 @@ fn run_pay(node: &Arc<Node>, id: u64, wallet: Pubkey, to: Pubkey, notes: Vec<Sto
             let index = deposits.iter().find(|d| d.commitment == commitment).map(|d| d.index).ok_or("deposit vanished")?;
             set_job(node, id, |j| j.stage = "proving on this machine".into());
             let bundle = prove_withdraw_bound(&n.note, &tree, index, &recipient);
+            set_job(node, id, |j| {
+                j.root = hex::encode(bundle.root_bytes());
+                j.nullifier = hex::encode(bundle.nullifier_bytes());
+                j.blinded = hex::encode(enc(&bundle.c));
+                j.proof_bytes = bundle.binding.len() + bundle.membership.len();
+            });
             let mut req = serde_json::to_value(&bundle).map_err(|e| e.to_string())?;
             req["owner"] = json!(to.to_string());
             set_job(node, id, |j| j.stage = "sent to the relayer".into());
@@ -893,6 +974,7 @@ fn run_pay(node: &Arc<Node>, id: u64, wallet: Pubkey, to: Pubkey, notes: Vec<Sto
             watching.store(false, Ordering::SeqCst);
             let _ = watcher.join();
             let out = out?;
+            set_job(node, id, |j| j.sigs = out["signatures"].clone());
             Ok(Receipt {
                 time: now(),
                 user: n.user.clone(),
