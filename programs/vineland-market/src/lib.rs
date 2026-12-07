@@ -43,6 +43,7 @@ const B_PROOFS: usize = 2432;
 const FINAL_SETTLEABLE: u8 = 1;
 const KIND_CROWD_BOUND: u8 = 0x83;
 
+pub const TICKET_DOMAIN: &[u8] = b"vsm-ticket-v1";
 pub const RESOLVE_DOMAIN: &[u8] = b"vsm-resolve-v1";
 pub const OUTCOME_NO: u8 = 0;
 pub const OUTCOME_YES: u8 = 1;
@@ -161,6 +162,125 @@ pub mod vineland_market {
         Ok(())
     }
 
+    /// A winner opens its ticket. Anyone may submit it: `payout` is inside the
+    /// commitment, so a copied reveal still pays the original bettor.
+    pub fn reveal(ctx: Context<Reveal>, side: u8, salt: [u8; 32], payout: Pubkey) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase != PHASE_OPEN, MarketError::NotResolved);
+        require!(now < reveal_end(m), MarketError::RevealWindowClosed);
+        let t = &ctx.accounts.ticket;
+        require!(t.state == TICKET_SEALED, MarketError::TicketNotSealed);
+        require!(commitment_of(&m.key(), side, &salt, &payout) == t.commitment, MarketError::CommitmentMismatch);
+        require!(side == m.outcome, MarketError::LosingSide);
+
+        let t = &mut ctx.accounts.ticket;
+        t.state = TICKET_REVEALED;
+        t.payout = payout;
+        let m = &mut ctx.accounts.market;
+        m.winners = m.winners.checked_add(1).ok_or(MarketError::BadConfig)?;
+        Ok(())
+    }
+
+    /// After the reveal window, pays one revealed winner its share. The share is
+    /// fixed on the first claim, so earlier claims never shrink later ones.
+    pub fn claim(ctx: Context<Claim>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase == PHASE_RESOLVED, MarketError::NotResolved);
+        require!(now >= reveal_end(m), MarketError::RevealWindowOpen);
+        require!(ctx.accounts.ticket.state == TICKET_REVEALED, MarketError::NotRevealed);
+
+        let share = if m.share == 0 { m.pot / m.winners as u64 } else { m.share };
+        let id = m.market_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
+        let a = &ctx.accounts;
+        move_tokens(&a.token_program, &a.pot, &a.mint, &a.payout_token.to_account_info(), &a.market, seeds, share)?;
+
+        ctx.accounts.ticket.state = TICKET_CLAIMED;
+        let m = &mut ctx.accounts.market;
+        m.share = share;
+        m.claimed = m.claimed.checked_add(1).ok_or(MarketError::BadConfig)?;
+        Ok(())
+    }
+
+    /// After the reveal window, once every revealed winner is paid: whatever is
+    /// left (rounding dust, or the whole pot when nobody won) goes to the treasury.
+    pub fn sweep(ctx: Context<Sweep>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase == PHASE_RESOLVED, MarketError::NotResolved);
+        require!(now >= reveal_end(m), MarketError::RevealWindowOpen);
+        require!(m.claimed == m.winners, MarketError::UnclaimedWinners);
+
+        let rest = ctx.accounts.pot.amount;
+        if rest > 0 {
+            let id = m.market_id.to_le_bytes();
+            let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
+            let a = &ctx.accounts;
+            move_tokens(&a.token_program, &a.pot, &a.mint, &a.treasury.to_account_info(), &a.market, seeds, rest)?;
+        }
+        ctx.accounts.market.phase = PHASE_SWEPT;
+        Ok(())
+    }
+
+    /// The resolver stayed silent past its deadline: the market is void and each
+    /// sealed ticket gets its ticket amount back at its own payout address.
+    pub fn refund(ctx: Context<Refund>, side: u8, salt: [u8; 32], payout: Pubkey) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase == PHASE_OPEN, MarketError::AlreadyResolved);
+        require!(now > m.resolve_deadline_ts, MarketError::DeadlineNotPassed);
+        require!(ctx.accounts.ticket.state == TICKET_SEALED, MarketError::TicketNotSealed);
+        require!(commitment_of(&m.key(), side, &salt, &payout) == ctx.accounts.ticket.commitment, MarketError::CommitmentMismatch);
+        require_keys_eq!(ctx.accounts.payout_token.owner, payout, MarketError::WrongPayoutAccount);
+
+        let amount = m.ticket_amount;
+        let id = m.market_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
+        let a = &ctx.accounts;
+        move_tokens(&a.token_program, &a.pot, &a.mint, &a.payout_token.to_account_info(), &a.market, seeds, amount)?;
+
+        let t = &mut ctx.accounts.ticket;
+        t.state = TICKET_REFUNDED;
+        t.payout = payout;
+        let m = &mut ctx.accounts.market;
+        m.pot = m.pot.checked_sub(amount).ok_or(MarketError::BadConfig)?;
+        Ok(())
+    }
+
+    /// A ticket whose payment landed but never sealed (it arrived after the
+    /// resolution, or the market went void): the escrow goes back to `payout`.
+    pub fn refund_unsealed(ctx: Context<RefundUnsealed>, side: u8, salt: [u8; 32], payout: Pubkey) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase != PHASE_OPEN || now > m.resolve_deadline_ts, MarketError::DeadlineNotPassed);
+        require!(ctx.accounts.ticket.state == TICKET_PENDING, MarketError::TicketNotPending);
+        require!(commitment_of(&m.key(), side, &salt, &payout) == ctx.accounts.ticket.commitment, MarketError::CommitmentMismatch);
+        require_keys_eq!(ctx.accounts.payout_token.owner, payout, MarketError::WrongPayoutAccount);
+
+        let id = m.market_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
+        let a = &ctx.accounts;
+        let held = a.escrow.amount;
+        if held > 0 {
+            move_tokens(&a.token_program, &a.escrow, &a.mint, &a.payout_token.to_account_info(), &a.market, seeds, held)?;
+        }
+        token::close_account(CpiContext::new_with_signer(
+            a.token_program.key(),
+            CloseAccount {
+                account: a.escrow.to_account_info(),
+                destination: a.payer.to_account_info(),
+                authority: a.market.to_account_info(),
+            },
+            &[seeds],
+        ))?;
+        let t = &mut ctx.accounts.ticket;
+        t.state = TICKET_REFUNDED;
+        t.payout = payout;
+        Ok(())
+    }
+
     /// The oracle creates its key account; the key is written next, then locked.
     pub fn init_resolver_key(ctx: Context<InitResolverKey>) -> Result<()> {
         let r = &mut ctx.accounts.resolver;
@@ -217,6 +337,15 @@ pub mod vineland_market {
         m.resolved_ts = now;
         Ok(())
     }
+}
+
+/// C = sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)
+pub fn commitment_of(market: &Pubkey, side: u8, salt: &[u8; 32], payout: &Pubkey) -> [u8; 32] {
+    solana_sha256_hasher::hashv(&[TICKET_DOMAIN, market.as_ref(), &[side], salt, payout.as_ref()]).to_bytes()
+}
+
+fn reveal_end(m: &Market) -> i64 {
+    m.resolved_ts.saturating_add(m.reveal_window_secs)
 }
 
 /// Transfers `amount` out of a token account whose authority is the market PDA.
@@ -372,6 +501,76 @@ pub struct SealTicket<'info> {
     pub mint: Account<'info, Mint>,
     #[account(mut, address = market.treasury)]
     pub treasury: Account<'info, TokenAccount>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Reveal<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [b"ticket", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.bump)]
+    pub ticket: Account<'info, Ticket>,
+}
+
+#[derive(Accounts)]
+pub struct Claim<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [b"ticket", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.bump)]
+    pub ticket: Account<'info, Ticket>,
+    #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
+    pub pot: Account<'info, TokenAccount>,
+    #[account(
+        mut,
+        constraint = payout_token.mint == market.mint && payout_token.owner == ticket.payout @ MarketError::WrongPayoutAccount
+    )]
+    pub payout_token: Account<'info, TokenAccount>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Sweep<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
+    pub pot: Account<'info, TokenAccount>,
+    #[account(mut, address = market.treasury)]
+    pub treasury: Account<'info, TokenAccount>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct Refund<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [b"ticket", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.bump)]
+    pub ticket: Account<'info, Ticket>,
+    #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
+    pub pot: Account<'info, TokenAccount>,
+    #[account(mut, constraint = payout_token.mint == market.mint @ MarketError::WrongPayoutAccount)]
+    pub payout_token: Account<'info, TokenAccount>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+pub struct RefundUnsealed<'info> {
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [b"ticket", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.bump)]
+    pub ticket: Account<'info, Ticket>,
+    #[account(mut, seeds = [b"escrow", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.escrow_bump)]
+    pub escrow: Account<'info, TokenAccount>,
+    #[account(mut, constraint = payout_token.mint == market.mint @ MarketError::WrongPayoutAccount)]
+    pub payout_token: Account<'info, TokenAccount>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
     #[account(mut)]
     pub payer: Signer<'info>,
     pub token_program: Program<'info, Token>,

@@ -52,4 +52,6 @@ pub enum MarketError {
     BadConfig,
     #[msg("the resolve deadline has passed: the market is void and tickets refund")]
     PastDeadline,
+    #[msg("revealed winners have not all been paid; claims are permissionless, pay them first")]
+    UnclaimedWinners,
 }

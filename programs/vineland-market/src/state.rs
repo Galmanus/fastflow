@@ -44,6 +44,8 @@ pub struct Market {
     pub resolved_ts: i64,
     pub bump: u8,
     pub pot_bump: u8,
+    /// Revealed winners already paid; `sweep` waits until it equals `winners`.
+    pub claimed: u32,
 }
 
 #[account]
