@@ -1,0 +1,24 @@
+{
+  "market": "MASi45ub7Qe4ZE36UT5G6cU4ud8Fhhe4deS4F3cw9KTA",
+  "question": "Will the team ship the sealed market to devnet by March 1?",
+  "phase": "open",
+  "close_ts": 1796771520,
+  "resolve_deadline_ts": 1797030720,
+  "reveal_end_ts": 0,
+  "ticket_amount": 980300,
+  "pot": 2940900,
+  "sealed_count": 3,
+  "outcome": null,
+  "resolve_sig": null,
+  "winners": 0,
+  "share": 0,
+  "my_tickets": [
+    {
+      "commitment": "176813e02ea68ef786e4d3cea27d26934b484e73cf575dcad6ba2b0aee0ca923",
+      "side": "yes",
+      "state": "sealed",
+      "payout": "b8dLcukC7edhDQ7cn5d4gEYkbUrMWeWQLGsCmrG6dLaY",
+      "claim_sig": null
+    }
+  ]
+}
