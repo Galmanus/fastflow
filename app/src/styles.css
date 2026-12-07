@@ -1158,3 +1158,293 @@ p {
     animation: none;
   }
 }
+
+/* ======================================================================
+   Arena: the hero in Solana colors. Purple and green glow, one-tap bets.
+   ====================================================================== */
+:root {
+  --sol-purple: #9945ff;
+  --sol-green: #14f195;
+  --sol-aqua: #00c2ff;
+  --hot: #ff4d8d;
+  --gold: #ffd23f;
+  --arena: #0d0820;
+}
+.nav {
+  background: rgba(13, 8, 32, 0.78);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+.nav .nav__mark,
+.nav .nav__links a {
+  color: #fff;
+}
+.nav .net {
+  color: rgba(255, 255, 255, 0.6);
+}
+.nav .net--live::before {
+  background: var(--sol-green);
+  box-shadow: 0 0 8px var(--sol-green);
+}
+.hero.arena {
+  position: relative;
+  max-width: none;
+  margin: 0;
+  padding: 72px 22px 88px;
+  color: #fff;
+  background:
+    radial-gradient(900px 520px at 12% -8%, rgba(153, 69, 255, 0.55), transparent 62%),
+    radial-gradient(760px 460px at 92% 4%, rgba(20, 241, 149, 0.3), transparent 60%),
+    radial-gradient(700px 420px at 50% 110%, rgba(0, 194, 255, 0.22), transparent 60%),
+    var(--arena);
+  overflow: hidden;
+}
+.arena > * {
+  max-width: 980px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.arena .hero__clock {
+  color: var(--sol-green);
+  font-weight: 600;
+}
+.arena .hero__q {
+  color: #fff;
+}
+.arena .hero__lede,
+.arena .hero__fine,
+.arena .facts dt,
+.arena .chart__label,
+.arena .chart__axis {
+  color: rgba(255, 255, 255, 0.62);
+}
+.arena .facts {
+  border-top-color: rgba(255, 255, 255, 0.12);
+}
+.arena .facts dd,
+.arena .chart__price,
+.arena .chart__final {
+  color: #fff;
+}
+
+/* chart on the dark arena */
+.arena .chart {
+  --up: var(--sol-green);
+  --down: var(--hot);
+}
+.arena .chart__target {
+  stroke: rgba(255, 255, 255, 0.45);
+}
+.arena .chart__line {
+  filter: drop-shadow(0 0 6px currentColor);
+}
+.arena .score {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.arena .score--ahead {
+  background: rgba(20, 241, 149, 0.16);
+  color: var(--sol-green);
+}
+.arena .score--behind {
+  background: rgba(255, 77, 141, 0.16);
+  color: var(--hot);
+}
+
+/* asset tabs on the arena */
+.arena .assets {
+  background: rgba(255, 255, 255, 0.07);
+}
+.arena .asset {
+  color: #fff;
+}
+.arena .asset__px {
+  color: rgba(255, 255, 255, 0.6);
+}
+.arena .asset:hover:not(.is-on) {
+  background: rgba(255, 255, 255, 0.06);
+}
+.arena .asset.is-on {
+  background: linear-gradient(135deg, var(--sol-purple), #6b2bd9);
+  box-shadow: 0 6px 24px rgba(153, 69, 255, 0.45);
+}
+.arena .asset.is-on .asset__px {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* the two bets */
+.bet2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  max-width: 640px;
+  margin: 36px auto 0;
+}
+.bet2__btn {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  padding: 20px 16px 18px;
+  border: 0;
+  border-radius: 22px;
+  font: inherit;
+  cursor: pointer;
+  transition: transform 0.25s var(--spring), box-shadow 0.25s var(--spring), filter 0.25s;
+}
+.bet2__btn--yes {
+  color: #03170d;
+  background: linear-gradient(135deg, var(--sol-green), var(--sol-aqua));
+  box-shadow: 0 10px 34px rgba(20, 241, 149, 0.35);
+}
+.bet2__btn--no {
+  color: #fff;
+  background: linear-gradient(135deg, var(--hot), var(--sol-purple));
+  box-shadow: 0 10px 34px rgba(255, 77, 141, 0.35);
+}
+.bet2__btn:hover:not(:disabled) {
+  transform: translateY(-3px);
+  filter: brightness(1.06);
+}
+.bet2__btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.bet2__btn:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+.bet2__btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.bet2__arrow {
+  font-size: 30px;
+  line-height: 1;
+  font-weight: 700;
+}
+.bet2__label {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.bet2__sub {
+  font-size: 13px;
+  opacity: 0.78;
+}
+.untrace {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.75);
+  cursor: pointer;
+}
+.untrace input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--sol-purple);
+}
+.untrace__time {
+  color: rgba(255, 255, 255, 0.5);
+}
+
+/* wall chips: each fingerprint gets its own color from its hash */
+.seal-chip__disc {
+  background: linear-gradient(135deg, hsl(var(--h, 270) 90% 58%), hsl(calc(var(--h, 270) + 60) 90% 50%));
+  box-shadow: 0 4px 14px hsl(var(--h, 270) 90% 50% / 0.35);
+}
+
+/* the primary action in Solana purple */
+.cta {
+  background: linear-gradient(135deg, var(--sol-purple), #6b2bd9);
+}
+.cta:hover:not(:disabled) {
+  background: linear-gradient(135deg, #a659ff, #7a3ae6);
+}
+
+.confetti {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 1000;
+}
+
+@media (max-width: 734px) {
+  .hero.arena {
+    padding: 40px 18px 64px;
+  }
+  .bet2 {
+    gap: 10px;
+  }
+  .bet2__label {
+    font-size: 18px;
+  }
+  .bet2__sub {
+    display: none;
+  }
+}
+.nav {
+  background: var(--arena);
+}
+.nav .wallet,
+.nav .wallet--connect {
+  background: linear-gradient(135deg, var(--sol-purple), #6b2bd9);
+  color: #fff;
+}
+.untrace {
+  max-width: 520px;
+  margin-left: auto;
+  margin-right: auto;
+  text-align: left;
+}
+.untrace input {
+  flex: none;
+}
+
+/* the win moment */
+.win {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 900;
+  width: min(440px, calc(100vw - 32px));
+  transform: translateX(-50%);
+  padding: 20px 22px;
+  border-radius: 22px;
+  color: #03170d;
+  background: linear-gradient(135deg, var(--sol-green), var(--sol-aqua));
+  box-shadow: 0 20px 60px rgba(20, 241, 149, 0.45);
+  animation: win-in 0.6s var(--spring);
+}
+.win__title {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.win__body {
+  margin: 4px 0 12px;
+  font-size: 15px;
+}
+.win__actions {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+}
+.win__actions a,
+.win .link {
+  color: #03170d;
+  font-weight: 600;
+}
+@keyframes win-in {
+  from {
+    transform: translate(-50%, 40px) scale(0.92);
+    opacity: 0;
+  }
+  to {
+    transform: translate(-50%, 0) scale(1);
+    opacity: 1;
+  }
+}

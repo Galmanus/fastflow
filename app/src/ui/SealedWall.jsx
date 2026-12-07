@@ -46,7 +46,7 @@ export default function SealedWall({ market }) {
           <ul className="wall">
             {tickets.map((t) => (
               <li key={t.commitment} className={`seal-chip seal-chip--${t.state}`}>
-                <span className="seal-chip__disc" aria-hidden="true">
+                <span className="seal-chip__disc" aria-hidden="true" style={{ "--h": (parseInt(t.commitment.slice(0, 4), 16) / 65536) * 360 }}>
                   <svg viewBox="0 0 24 24" width="14" height="14">
                     <rect x="6" y="11" width="12" height="9" rx="2" />
                     <path d="M8.5 11V8.5a3.5 3.5 0 0 1 7 0V11" />

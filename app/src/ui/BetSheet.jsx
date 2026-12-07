@@ -7,6 +7,7 @@ import { copycat, falconFacts, sealRun } from "../run.js";
 import SealRing from "./SealRing.jsx";
 import { armAutoCollect } from "../autocollect.js";
 import { connect, current } from "../wallet.js";
+import { confetti } from "../confetti.js";
 
 function AutoPay({ ticket, market }) {
   const [state, setState] = useState(() => (current() ? "arming" : "off"));
@@ -145,6 +146,7 @@ export default function BetSheet({ market, side, mode = "fast", replay = false, 
           setStage(s);
           if (s === "done" && !replay) {
             setSecs((Date.now() - t0.current) / 1000);
+            confetti({ y: innerHeight * 0.45, count: 90 });
             upsert({ commitment: ticket.commitment, state: "sealed", bet_tx: j.signature || null });
             onSealed?.();
           }

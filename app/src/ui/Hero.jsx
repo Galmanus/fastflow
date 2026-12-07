@@ -24,12 +24,11 @@ export const MODES = {
 
 export default function Hero({ market, status, onSeal, onReplay, assets = [], asset, onAsset }) {
   const now = useNow();
-  const [side, setSide] = useState(null);
-  const [mode, setMode] = useState("fast");
+  const [untraceable, setUntraceable] = useState(false);
 
   if (!market) {
     return (
-      <section className="hero">
+      <section className="hero arena">
         <h1 className="hero__q hero__q--brand">Trade the next hour of SOL. Privately.</h1>
         <p className="hero__lede">
           One question every hour: will SOL be higher? Your side stays sealed until the hour ends, so no bot, whale or
@@ -48,7 +47,7 @@ export default function Hero({ market, status, onSeal, onReplay, assets = [], as
   const left = market.close_ts - now;
   const closed = left <= 0;
   return (
-    <section className="hero">
+    <section className="hero arena">
       <AssetTabs assets={assets} value={asset} onChange={onAsset} />
       <p className="hero__clock">
         {closed ? "This hour is closed" : <>Closes in <span className="num">{clock(left)}</span></>}
@@ -56,45 +55,28 @@ export default function Hero({ market, status, onSeal, onReplay, assets = [], as
       <h1 className="hero__q">{headline(market)}</h1>
       {market.price_open != null && <PriceChart market={market} />}
 
-      <div className="choice" role="radiogroup" aria-label="Your side">
-        {["yes", "no"].map((s) => (
-          <button
-            key={s}
-            role="radio"
-            aria-checked={side === s}
-            className={`choice__opt${side === s ? " is-on" : ""}`}
-            disabled={closed}
-            onClick={() => setSide(s)}
-          >
-            {s === "yes" ? "Yes, higher" : "No, not higher"}
-          </button>
-        ))}
+      <div className="bet2" aria-label="Place a sealed bet">
+        <button className="bet2__btn bet2__btn--yes" disabled={closed} onClick={() => onSeal("yes", untraceable ? "max" : "fast")}>
+          <span className="bet2__arrow" aria-hidden="true">↑</span>
+          <span className="bet2__label">Yes, higher</span>
+          <span className="bet2__sub">One tap. Sealed in seconds.</span>
+        </button>
+        <button className="bet2__btn bet2__btn--no" disabled={closed} onClick={() => onSeal("no", untraceable ? "max" : "fast")}>
+          <span className="bet2__arrow" aria-hidden="true">↓</span>
+          <span className="bet2__label">No, not higher</span>
+          <span className="bet2__sub">One tap. Sealed in seconds.</span>
+        </button>
       </div>
-
-      <div className="modes" role="radiogroup" aria-label="Privacy">
-        {Object.entries(MODES).map(([k, m]) => (
-          <button
-            key={k}
-            role="radio"
-            aria-checked={mode === k}
-            className={`mode${mode === k ? " is-on" : ""}`}
-            disabled={closed}
-            onClick={() => setMode(k)}
-          >
-            <span className="mode__name">{m.name}</span>
-            <span className="mode__time">{m.time}</span>
-            <span className="mode__detail">{m.detail}</span>
-          </button>
-        ))}
-      </div>
-
-      <button className="cta" disabled={!side || closed} onClick={() => onSeal(side, mode)}>
-        {side ? "Place sealed bet" : "Pick Yes or No"}
-      </button>
+      <label className="untrace">
+        <input type="checkbox" checked={untraceable} onChange={(e) => setUntraceable(e.target.checked)} disabled={closed} />
+        <span>
+          Also hide my wallet <span className="untrace__time">({MODES.max.time.toLowerCase()}, adds a STARK proof)</span>
+        </span>
+      </label>
       <p className="hero__fine">
         Your bet stays private until the hour ends: nobody can see it, copy it or trade against it.{" "}
-        <span className="num">{dollars(market.ticket_amount)}</span> per bet in play money on Solana's test network. No
-        wallet needed.
+        <span className="num">{dollars(market.ticket_amount)}</span> per bet in play money on Solana's test network. Connect a
+        wallet and your winnings land in it on their own.
       </p>
 
       <dl className="facts">

@@ -9,6 +9,7 @@ import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
 import HowItWorks from "./ui/HowItWorks.jsx";
 import SealedWall from "./ui/SealedWall.jsx";
 import Hidden from "./ui/Hidden.jsx";
+import WinToast from "./ui/WinToast.jsx";
 import { connect, disconnect, useWallet } from "./wallet.js";
 import { short, assetOf, ASSETS } from "./market.js";
 
@@ -73,6 +74,7 @@ export default function App() {
         </div>
       </nav>
 
+      <WinToast />
       <main id="top">
         <Hero
           market={current}

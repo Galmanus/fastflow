@@ -124,7 +124,8 @@ function mockNode() {
     reveal: async () => ({ signature: "2M3taQZsjWGo2ouSW2Uzyx2iQogTcPm5AQNGFu2sVzAxR5qBHYiyD6q2P89cDwGiaPs1VZXTDERWeVaE8p2hV7GG" }),
     claim: async () => ({ signature: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" }),
     autocollect: async () => ({ ok: true }),
-    autoStatus: async () => ({ state: "waiting" }),
+    // Test hook for the win moment: commitments starting with deadbeef are paid.
+    autoStatus: async (c) => (c.startsWith("deadbeef") ? { state: "paid", claim_tx: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" } : { state: "waiting" }),
     price: async (asset = "SOL") => ({ usd: walk(now()) * BASE[asset] / 59.63, ts: now(), source: "mock" }),
     history: async (asset, from, to) => {
       const pts = [];
