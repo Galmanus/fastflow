@@ -72,8 +72,8 @@ export default function PriceChart({ market }) {
         <span className="chart__price num">{price != null ? `$${usd(price)}` : "…"}</span>
         <span className="chart__diff num">
           {diff == null
-            ? `Target $${usd(target ?? 0)}`
-            : `${up ? "Above" : "Below"} the $${usd(target)} target by $${usd(Math.abs(diff))}`}
+            ? `Price to beat $${usd(target ?? 0)}`
+            : `$${usd(Math.abs(diff))} ${up ? "above" : "below"} the price to beat, $${usd(target)}`}
         </span>
       </figcaption>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`${asset} price this hour against the target`}>

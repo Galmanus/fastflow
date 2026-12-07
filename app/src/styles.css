@@ -1055,3 +1055,52 @@ p {
     padding: 8px 6px;
   }
 }
+
+/* ---- what a bet gives away --------------------------------------------- */
+.hidden-table {
+  width: 100%;
+  max-width: 860px;
+  margin: 48px auto 0;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 17px;
+}
+.hidden-table th,
+.hidden-table td {
+  padding: 18px 16px;
+  border-bottom: 1px solid #d2d2d7;
+  vertical-align: top;
+}
+.hidden-table thead th {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.hidden-table tbody th {
+  font-weight: 600;
+  width: 30%;
+}
+.hidden-table td {
+  color: var(--ink-2);
+}
+.hidden-table .hidden-table__us {
+  color: var(--ink);
+  font-weight: 500;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+@media (max-width: 734px) {
+  .hidden-table {
+    font-size: 15px;
+  }
+  .hidden-table th,
+  .hidden-table td {
+    padding: 14px 8px;
+  }
+}

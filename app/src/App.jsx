@@ -8,6 +8,7 @@ import PastHours from "./ui/PastHours.jsx";
 import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
 import HowItWorks from "./ui/HowItWorks.jsx";
 import SealedWall from "./ui/SealedWall.jsx";
+import Hidden from "./ui/Hidden.jsx";
 import { connect, disconnect, useWallet } from "./wallet.js";
 import { short, assetOf, ASSETS } from "./market.js";
 
@@ -86,6 +87,7 @@ export default function App() {
         <SealedWall market={current} key={tick} />
         <HowItWorks />
         <CopyBot />
+        <Hidden />
         <PostQuantum />
         <PastHours markets={markets} />
       </main>
