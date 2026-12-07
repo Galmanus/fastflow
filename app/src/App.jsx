@@ -7,6 +7,9 @@ import YourBets from "./ui/YourBets.jsx";
 import PastHours from "./ui/PastHours.jsx";
 import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
 
+// The market the recorded bet was sealed into (devnet, 7 Dec 2026), for the replay.
+const RECORDED = { market: "11111111111111111111111111111111", question: "The whale's bet in the copy-bot run" };
+
 export default function App() {
   const [markets, setMarkets] = useState(null);
   const [status, setStatus] = useState("loading");
@@ -50,7 +53,12 @@ export default function App() {
       </nav>
 
       <main id="top">
-        <Hero market={current} status={status} onSeal={(side) => setBetting({ market: current, side })} />
+        <Hero
+          market={current}
+          status={status}
+          onSeal={(side) => setBetting({ market: current, side })}
+          onReplay={() => setBetting({ market: RECORDED, side: "yes", replay: true })}
+        />
         <YourBets markets={markets} tick={tick} />
         <CopyBot />
         <PostQuantum />
@@ -74,6 +82,7 @@ export default function App() {
         <BetSheet
           market={betting.market}
           side={betting.side}
+          replay={betting.replay}
           onClose={() => {
             setBetting(null);
             setTick((x) => x + 1);

@@ -10,7 +10,7 @@ function useNow() {
   return now;
 }
 
-export default function Hero({ market, status, onSeal }) {
+export default function Hero({ market, status, onSeal, onReplay }) {
   const now = useNow();
   const [side, setSide] = useState(null);
 
@@ -24,6 +24,11 @@ export default function Hero({ market, status, onSeal }) {
             ? "The relay that places sealed bets is offline right now. Everything below is from real runs on Solana devnet."
             : "One market every hour. Nobody sees who bets or which side until the hour ends."}
         </p>
+        {status === "offline" && (
+          <button className="cta" onClick={onReplay}>
+            Watch a recorded bet
+          </button>
+        )}
       </section>
     );
   }

@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { falcon } from "../falcon.js";
 import { node } from "../node.js";
 import { upsert, backup } from "../tickets.js";
-import { headline, pubkeyHex } from "../market.js";
-import { falconFacts, sealRun } from "../run.js";
+import { headline, pubkeyHex, tx } from "../market.js";
+import { copycat, falconFacts, sealRun } from "../run.js";
 import SealRing from "./SealRing.jsx";
 
 const STAGE = {
@@ -18,7 +18,21 @@ const STAGE = {
 
 // Places one sealed bet. The side, salt and Falcon key are made here and stored
 // on this device before anything is sent; the node receives only the commitment.
-export default function BetSheet({ market, side, onClose, onSealed }) {
+// Replay: the measured run (213 transactions in 694 s) at REPLAY_SPEED, with a
+// key made on this device but nothing stored and nothing sent.
+export const REPLAY_SPEED = 30;
+function replayJob() {
+  const t0 = Date.now();
+  return async () => {
+    const s = ((Date.now() - t0) / 1000) * REPLAY_SPEED;
+    const total = falconFacts.verifyTxs;
+    const landed = Math.min(total, Math.max(0, Math.floor(((s - 30) / (sealRun.secs - 60)) * total)));
+    const stage = s < 15 ? "opening" : s < 30 ? "proving" : landed < total ? "verifying" : s < sealRun.secs ? "sealing" : "done";
+    return { stage, landed, total, position: 0 };
+  };
+}
+
+export default function BetSheet({ market, side, replay = false, onClose, onSealed }) {
   const [stage, setStage] = useState("key");
   const [job, setJob] = useState(null);
   const [error, setError] = useState(null);
@@ -54,8 +68,13 @@ export default function BetSheet({ market, side, onClose, onSealed }) {
           created: Math.floor(Date.now() / 1000),
           state: "sending",
         };
-        upsert(t); // stored before the node hears of it: the ticket can never be orphaned
         setTicket(t);
+        if (replay) {
+          const next = replayJob();
+          setStage("opening");
+          return setJob({ landed: 0, total: falconFacts.verifyTxs, position: 0, id: "replay", next });
+        }
+        upsert(t); // stored before the node hears of it: the ticket can never be orphaned
         const r = await node.bet(market.market, c);
         upsert({ commitment: c, job: r.job, state: "sealing" });
         setStage(r.position > 0 ? "queued" : "opening");
@@ -64,25 +83,25 @@ export default function BetSheet({ market, side, onClose, onSealed }) {
         setError(e.message);
       }
     })();
-  }, [market, side]);
+  }, [market, side, replay]);
 
   useEffect(() => {
     if (!job?.id || stage === "done") return;
     const t = setInterval(async () => {
       try {
-        const j = await node.job(job.id);
+        const j = job.next ? await job.next() : await node.job(job.id);
         if (j.error) return setError(j.error);
         setJob((p) => ({ ...p, ...j }));
         const s = j.position > 0 ? "queued" : j.stage;
         setStage(s);
-        if (s === "done") {
+        if (s === "done" && !replay) {
           upsert({ commitment: ticket.commitment, state: "sealed" });
           onSealed?.();
         }
       } catch {}
-    }, 1500);
+    }, replay ? 250 : 1500);
     return () => clearInterval(t);
-  }, [job?.id, stage, ticket, onSealed]);
+  }, [job, stage, ticket, onSealed, replay]);
 
   const done = stage === "done";
   const landed = stage === "sealing" || done ? job?.total ?? falconFacts.verifyTxs : job?.landed ?? 0;
@@ -97,8 +116,13 @@ export default function BetSheet({ market, side, onClose, onSealed }) {
         </button>
         <p className="sheet__q">{headline(market)}</p>
         <h2 id="sheet-title" className="sheet__side">
-          You chose {side === "yes" ? "Yes" : "No"}
+          {replay ? "A recorded bet" : `You chose ${side === "yes" ? "Yes" : "No"}`}
         </h2>
+        {replay && (
+          <p className="sheet__q">
+            Replay of a bet sealed on Solana devnet on {copycat.date}, {REPLAY_SPEED} times faster.
+          </p>
+        )}
 
         {error ? (
           <div className="sheet__body">
@@ -119,7 +143,17 @@ export default function BetSheet({ market, side, onClose, onSealed }) {
               {STAGE[stage] || "Sealing"}
               {stage === "queued" && job?.position ? <span className="num"> ({job.position} ahead)</span> : null}
             </p>
-            {done ? (
+            {done && replay ? (
+              <>
+                <p className="sheet__note">
+                  That bet is on chain as a sealed ticket: no wallet of the bettor's, no side.{" "}
+                  <a href={tx(copycat.sealed.sealTx)} target="_blank" rel="noreferrer">See the seal</a>
+                </p>
+                <div className="sheet__actions">
+                  <button className="cta" onClick={onClose}>Done</button>
+                </div>
+              </>
+            ) : done ? (
               <>
                 <p className="sheet__note">
                   Only this device knows your side. On Solana your bet is a sealed ticket among the crowd's: no wallet
