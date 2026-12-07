@@ -1,11 +1,15 @@
 //! The off-chain half of the Vineland sealed forecast market
-//! (programs/vineland-market): addresses, instructions, the ticket commitment,
-//! the Falcon resolver key, account decoding, and the `status --json` view the
-//! app reads.
+//! (programs/vineland-market, v2): addresses, instructions, the ticket
+//! commitment, the FN-DSA-512 (Falcon) resolver and bettor keys, account
+//! decoding, and the `status --json` view the app reads.
+//!
+//!   C      = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(vk))
+//!   payout = sha256("vsm-payout-v2" ‖ market ‖ C ‖ destination)
+//!   resolve = sha256("vsm-resolve-v1" ‖ market ‖ outcome)
 
 use fn_dsa::{
     sign_key_size, signature_size, vrfy_key_size, KeyPairGenerator, KeyPairGeneratorStandard, SigningKey,
-    SigningKeyStandard, DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW,
+    SigningKeyStandard, VerifyingKey, VerifyingKeyStandard, DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW,
 };
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
@@ -18,11 +22,14 @@ use solana_sdk::{
     system_program,
 };
 
-pub const MARKET_ID: Pubkey = pubkey!("6kwvkZuQFu1sfurAxku5xQhXPitm65PYKe3ZoTF54YGD");
-pub const TICKET_DOMAIN: &[u8] = b"vsm-ticket-v1";
+pub const MARKET_ID: Pubkey = pubkey!("BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N");
+pub const TICKET_DOMAIN: &[u8] = b"vsm-ticket-v2";
+pub const PAYOUT_DOMAIN: &[u8] = b"vsm-payout-v2";
 pub const RESOLVE_DOMAIN: &[u8] = b"vsm-resolve-v1";
 pub const VK_LEN: usize = 897;
 pub const RESOLVE_CU: u32 = 1_400_000;
+/// Claim and refunds verify one FN-DSA-512 signature (claim measured at 620,005 CU in LiteSVM).
+pub const PAYOUT_CU: u32 = 1_400_000;
 
 fn disc(name: &str) -> [u8; 8] {
     Sha256::digest(format!("global:{name}").as_bytes())[..8].try_into().unwrap()
@@ -49,15 +56,33 @@ pub fn escrow_address(market: &Pubkey, c: &[u8; 32]) -> Pubkey {
 pub fn resolver_address(oracle: &Pubkey) -> Pubkey {
     pda(&[b"resolver", oracle.as_ref()])
 }
+pub fn bettor_key_address(key_hash: &[u8; 32]) -> Pubkey {
+    pda(&[b"bettor", key_hash])
+}
 
-/// C = sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)
-pub fn commitment(market: &Pubkey, side: u8, salt: &[u8; 32], payout: &Pubkey) -> [u8; 32] {
+/// sha256(vk): names the bettor's key inside the commitment and on chain.
+pub fn key_hash(vk: &[u8]) -> [u8; 32] {
+    Sha256::digest(vk).into()
+}
+
+/// C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ key_hash)
+pub fn commitment(market: &Pubkey, side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(TICKET_DOMAIN);
     h.update(market.as_ref());
     h.update([side]);
     h.update(salt);
-    h.update(payout.as_ref());
+    h.update(key_hash);
+    h.finalize().into()
+}
+
+/// sha256("vsm-payout-v2" ‖ market ‖ C ‖ destination): what the bettor's key signs.
+pub fn payout_digest(market: &Pubkey, c: &[u8; 32], destination: &Pubkey) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(PAYOUT_DOMAIN);
+    h.update(market.as_ref());
+    h.update(c);
+    h.update(destination.as_ref());
     h.finalize().into()
 }
 
@@ -86,6 +111,19 @@ pub fn falcon_sign_resolution(sk: &[u8], market: &Pubkey, outcome: u8) -> Result
     let mut sig = vec![0u8; signature_size(k.get_logn())];
     k.sign(&mut OsRng, &DOMAIN_NONE, &HASH_ID_RAW, &resolve_digest(market, outcome), &mut sig);
     Ok(sig)
+}
+
+/// The bettor's signature releasing ticket `c` to `destination` (a token account).
+pub fn falcon_sign_payout(sk: &[u8], market: &Pubkey, c: &[u8; 32], destination: &Pubkey) -> Result<Vec<u8>, String> {
+    let mut k = SigningKeyStandard::decode(sk).ok_or("not an FN-DSA signing key")?;
+    let mut sig = vec![0u8; signature_size(k.get_logn())];
+    k.sign(&mut OsRng, &DOMAIN_NONE, &HASH_ID_RAW, &payout_digest(market, c, destination), &mut sig);
+    Ok(sig)
+}
+
+/// The check the program runs in `claim` / `refund` (used to refuse bad relays early).
+pub fn falcon_verify_payout(vk: &[u8], market: &Pubkey, c: &[u8; 32], destination: &Pubkey, sig: &[u8]) -> bool {
+    VerifyingKeyStandard::decode(vk).is_some_and(|k| k.verify(sig, &DOMAIN_NONE, &HASH_ID_RAW, &payout_digest(market, c, destination)))
 }
 
 // ---- instructions --------------------------------------------------------------
@@ -220,33 +258,61 @@ pub fn resolve_ixs(market: &Pubkey, resolver: &Pubkey, outcome: u8, sig: &[u8]) 
     ]
 }
 
-fn preimage(name: &str, side: u8, salt: &[u8; 32], payout: &Pubkey) -> Vec<u8> {
+fn preimage(name: &str, side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> Vec<u8> {
     let mut d = disc(name).to_vec();
     d.push(side);
     d.extend_from_slice(salt);
-    d.extend_from_slice(payout.as_ref());
+    d.extend_from_slice(key_hash);
     d
 }
+fn push_vec(d: &mut Vec<u8>, v: &[u8]) {
+    d.extend_from_slice(&(v.len() as u32).to_le_bytes());
+    d.extend_from_slice(v);
+}
 
-pub fn reveal_ix(market: &Pubkey, c: &[u8; 32], side: u8, salt: &[u8; 32], payout: &Pubkey) -> Instruction {
+/// Anyone may pay for it: the address is sha256(vk), so the content cannot be swapped.
+pub fn register_bettor_key_ix(payer: &Pubkey, vk: &[u8]) -> Instruction {
+    let kh = key_hash(vk);
+    let mut d = disc("register_bettor_key").to_vec();
+    d.extend_from_slice(&kh);
+    push_vec(&mut d, vk);
     ix(
-        preimage("reveal", side, salt, payout),
+        d,
+        vec![
+            AccountMeta::new(bettor_key_address(&kh), false),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
+/// Anyone may submit a winner's reveal: only the key inside C can sign the claim.
+pub fn reveal_ix(market: &Pubkey, c: &[u8; 32], side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> Instruction {
+    ix(
+        preimage("reveal", side, salt, key_hash),
         vec![AccountMeta::new(*market, false), AccountMeta::new(ticket_address(market, c), false)],
     )
 }
 
-pub fn claim_ix(market: &Pubkey, mint: &Pubkey, c: &[u8; 32], payout_token: &Pubkey) -> Instruction {
-    ix(
-        disc("claim").to_vec(),
-        vec![
-            AccountMeta::new(*market, false),
-            AccountMeta::new(ticket_address(market, c), false),
-            AccountMeta::new(pot_address(market), false),
-            AccountMeta::new(*payout_token, false),
-            AccountMeta::new_readonly(*mint, false),
-            AccountMeta::new_readonly(spl_token::id(), false),
-        ],
-    )
+/// `key_hash` is the revealed ticket's (on chain after the reveal); it names the BettorKey account.
+pub fn claim_ixs(market: &Pubkey, mint: &Pubkey, c: &[u8; 32], key_hash: &[u8; 32], destination: &Pubkey, sig: &[u8]) -> Vec<Instruction> {
+    let mut d = disc("claim").to_vec();
+    push_vec(&mut d, sig);
+    vec![
+        ComputeBudgetInstruction::set_compute_unit_limit(PAYOUT_CU),
+        ix(
+            d,
+            vec![
+                AccountMeta::new(*market, false),
+                AccountMeta::new(ticket_address(market, c), false),
+                AccountMeta::new(pot_address(market), false),
+                AccountMeta::new(*destination, false),
+                AccountMeta::new_readonly(*mint, false),
+                AccountMeta::new_readonly(bettor_key_address(key_hash), false),
+                AccountMeta::new_readonly(spl_token::id(), false),
+            ],
+        ),
+    ]
 }
 
 pub fn sweep_ix(market: &Pubkey, mint: &Pubkey, treasury: &Pubkey) -> Instruction {
@@ -262,19 +328,49 @@ pub fn sweep_ix(market: &Pubkey, mint: &Pubkey, treasury: &Pubkey) -> Instructio
     )
 }
 
+/// The market went void (resolver silent past its deadline): a sealed ticket's amount back.
 #[allow(clippy::too_many_arguments)]
-pub fn refund_ix(market: &Pubkey, mint: &Pubkey, c: &[u8; 32], side: u8, salt: &[u8; 32], payout: &Pubkey, payout_token: &Pubkey) -> Instruction {
-    ix(
-        preimage("refund", side, salt, payout),
-        vec![
-            AccountMeta::new(*market, false),
-            AccountMeta::new(ticket_address(market, c), false),
-            AccountMeta::new(pot_address(market), false),
-            AccountMeta::new(*payout_token, false),
-            AccountMeta::new_readonly(*mint, false),
-            AccountMeta::new_readonly(spl_token::id(), false),
-        ],
-    )
+pub fn refund_ixs(market: &Pubkey, mint: &Pubkey, c: &[u8; 32], side: u8, salt: &[u8; 32], key_hash: &[u8; 32], destination: &Pubkey, sig: &[u8]) -> Vec<Instruction> {
+    let mut d = preimage("refund", side, salt, key_hash);
+    push_vec(&mut d, sig);
+    vec![
+        ComputeBudgetInstruction::set_compute_unit_limit(PAYOUT_CU),
+        ix(
+            d,
+            vec![
+                AccountMeta::new(*market, false),
+                AccountMeta::new(ticket_address(market, c), false),
+                AccountMeta::new(pot_address(market), false),
+                AccountMeta::new(*destination, false),
+                AccountMeta::new_readonly(*mint, false),
+                AccountMeta::new_readonly(bettor_key_address(key_hash), false),
+                AccountMeta::new_readonly(spl_token::id(), false),
+            ],
+        ),
+    ]
+}
+
+/// A ticket whose payment landed but never sealed: the escrow back; its rent goes to `payer`.
+#[allow(clippy::too_many_arguments)]
+pub fn refund_unsealed_ixs(payer: &Pubkey, market: &Pubkey, mint: &Pubkey, c: &[u8; 32], side: u8, salt: &[u8; 32], key_hash: &[u8; 32], destination: &Pubkey, sig: &[u8]) -> Vec<Instruction> {
+    let mut d = preimage("refund_unsealed", side, salt, key_hash);
+    push_vec(&mut d, sig);
+    vec![
+        ComputeBudgetInstruction::set_compute_unit_limit(PAYOUT_CU),
+        ix(
+            d,
+            vec![
+                AccountMeta::new_readonly(*market, false),
+                AccountMeta::new(ticket_address(market, c), false),
+                AccountMeta::new(escrow_address(market, c), false),
+                AccountMeta::new(*destination, false),
+                AccountMeta::new_readonly(*mint, false),
+                AccountMeta::new_readonly(bettor_key_address(key_hash), false),
+                AccountMeta::new(*payer, true),
+                AccountMeta::new_readonly(spl_token::id(), false),
+            ],
+        ),
+    ]
 }
 
 // ---- accounts ------------------------------------------------------------------
@@ -351,7 +447,8 @@ pub struct TicketState {
     pub market: Pubkey,
     pub commitment: [u8; 32],
     pub state: u8,
-    pub payout: Pubkey,
+    /// Zero until a reveal or refund opens the commitment.
+    pub key_hash: [u8; 32],
 }
 
 impl TicketState {
@@ -359,7 +456,7 @@ impl TicketState {
         if d.len() < 105 || d[..8] != account_disc("Ticket") {
             return None;
         }
-        Some(TicketState { market: pk(d, 8), commitment: d[40..72].try_into().unwrap(), state: d[72], payout: pk(d, 73) })
+        Some(TicketState { market: pk(d, 8), commitment: d[40..72].try_into().unwrap(), state: d[72], key_hash: d[73..105].try_into().unwrap() })
     }
 }
 
@@ -368,6 +465,7 @@ pub const TICKET_STATES: [&str; 5] = ["pending", "sealed", "revealed", "claimed"
 // ---- what the bettor keeps -------------------------------------------------------
 
 /// Everything that opens a ticket. Lives only on the bettor's machine.
+/// v2 tickets carry the FN-DSA-512 key (hex); v1 records (payout wallet) still parse.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TicketSecret {
     pub market: String,
@@ -375,10 +473,26 @@ pub struct TicketSecret {
     pub side: u8,
     #[serde(with = "hex::serde")]
     pub salt: [u8; 32],
-    pub payout: String,
-    /// The fresh payout wallet's keypair file (it receives the winnings).
-    pub payout_keypair: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hash: Option<String>,
+    /// Token account the winnings went to (v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout_keypair: Option<String>,
     pub claim_sig: Option<String>,
+}
+
+impl TicketSecret {
+    pub fn is_v2(&self) -> bool {
+        self.sk.is_some() && self.vk.is_some()
+    }
 }
 
 // ---- the app's view (plan Task 7, `status --json`) -----------------------------
@@ -388,7 +502,7 @@ pub struct MyTicket {
     pub commitment: String,
     pub side: String,
     pub state: String,
-    pub payout: String,
+    pub destination: Option<String>,
     pub claim_sig: Option<String>,
 }
 
@@ -407,6 +521,10 @@ pub struct Status {
     pub resolve_sig: Option<String>,
     pub winners: u32,
     pub share: u64,
+    /// The oracle's opening price P (the question's threshold), when the oracle made the market.
+    pub price_open: Option<f64>,
+    /// The price the oracle observed at close, once it resolved.
+    pub price_close: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub my_tickets: Option<Vec<MyTicket>>,
 }
@@ -425,6 +543,7 @@ pub fn status(
     m: &MarketState,
     question: &str,
     resolve_sig: Option<String>,
+    prices: (Option<f64>, Option<f64>),
     now: i64,
     my_tickets: Option<Vec<MyTicket>>,
 ) -> Status {
@@ -449,6 +568,8 @@ pub fn status(
         resolve_sig,
         winners: m.winners,
         share: m.share,
+        price_open: prices.0,
+        price_close: prices.1,
         my_tickets,
     }
 }
