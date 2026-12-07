@@ -523,6 +523,13 @@ fn bet(market: &Pubkey, how: Bet, json: bool) {
         progress(json, "failed", 0, 0);
         die("this market is closed for bets");
     }
+    // A verifier buffer holds ~1.3655 SOL of rent until it is closed (measured
+    // on devnet, 07/12). Refuse before opening a ticket or spending a note.
+    const BUFFER_LAMPORTS: u64 = 1_400_000_000;
+    if r.client.get_balance(&relayer.pubkey()).unwrap_or(0) < BUFFER_LAMPORTS {
+        progress(json, "failed", 0, 0);
+        die("untraceable bets are paused right now (the relay is low on SOL); place a Sealed bet instead");
+    }
     let Some(mi) = s.members.iter().position(|m| !m.spent) else {
         progress(json, "failed", 0, 0);
         die("no unspent note left: run `vsm add-members`");
