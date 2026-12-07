@@ -61,14 +61,26 @@ export default function PriceChart({ market }) {
     setLast(null);
     node
       .history(asset, start, Math.min(now, end))
-      .then((h) => alive && setPoints(h.points.filter(([t]) => t >= start)))
+      // History can land after the first live quote: keep any live points newer than it.
+      .then((h) => {
+        if (!alive) return;
+        const hist = h.points.filter(([t]) => t >= start);
+        const lastT = hist.length ? hist[hist.length - 1][0] : -Infinity;
+        setPoints((pts) => [...hist, ...pts.filter(([t]) => t > lastT)]);
+      })
       .catch(() => {});
     const tick = async () => {
       try {
         const p = await node.price(asset);
         if (!alive) return;
         setLast(p);
-        setPoints((pts) => (pts.length && pts[pts.length - 1][0] >= p.ts ? pts : [...pts, [Math.min(p.ts, end), p.usd]]));
+        // The dot is always the live price: append it, or overwrite the last point when the
+        // history already reaches past the quote's timestamp.
+        setPoints((pts) =>
+          pts.length && pts[pts.length - 1][0] >= p.ts
+            ? [...pts.slice(0, pts.length - 1), [pts[pts.length - 1][0], p.usd]]
+            : [...pts, [Math.min(p.ts, end), p.usd]],
+        );
       } catch {}
     };
     // Every 15 s, every 5 s in the final minute.
@@ -113,7 +125,9 @@ export default function PriceChart({ market }) {
         <span className="chart__diff num">
           {diff == null
             ? `Price to beat $${usd(target ?? 0)}`
-            : `$${usd(Math.abs(diff))} ${up ? "above" : "below"} the price to beat, $${usd(target)}`}
+            : Math.abs(diff) < 0.005
+              ? `Right at the price to beat, $${usd(target)}. Yes needs it higher.`
+              : `$${usd(Math.abs(diff))} ${up ? "above" : "below"} the price to beat, $${usd(target)}`}
         </span>
         <Score market={market} price={price} />
         {final && (
