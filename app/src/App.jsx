@@ -1,156 +1,89 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { getJob, getMarket, MARKET_POLL_MS, PUBLIC, rememberedJob } from "./api.js";
-import BetSheet from "./screens/BetSheet.jsx";
-import Claim from "./screens/Claim.jsx";
-import Market from "./screens/Market.jsx";
-import Resolved from "./screens/Resolved.jsx";
-import Sealing from "./screens/Sealing.jsx";
-import { NavBar } from "./ui/kit.jsx";
-import Ring from "./ui/Ring.jsx";
-
-const params = new URLSearchParams(location.search);
-const START = params.get("state");
-
-function initialRoute() {
-  if (START === "sealing" && !PUBLIC) {
-    const j = rememberedJob();
-    if (j) return { name: "sealing", job: j.id };
-  }
-  return { name: "market" };
-}
+import { useCallback, useEffect, useState } from "react";
+import { node, nodeUrl, MOCK } from "./node.js";
+import { load } from "./tickets.js";
+import Hero from "./ui/Hero.jsx";
+import BetSheet from "./ui/BetSheet.jsx";
+import YourBets from "./ui/YourBets.jsx";
+import PastHours from "./ui/PastHours.jsx";
+import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
 
 export default function App() {
-  const [m, setM] = useState(null);
-  const [error, setError] = useState(null);
-  const [route, setRoute] = useState(initialRoute);
-  const [sheet, setSheet] = useState(params.get("sheet") === "1" && !PUBLIC);
-  const [job, setJob] = useState(null);
-  const routedClaim = useRef(false);
+  const [markets, setMarkets] = useState(null);
+  const [status, setStatus] = useState("loading");
+  const [betting, setBetting] = useState(null);
+  const [tick, setTick] = useState(0);
 
-  const refresh = useCallback(async () => {
+  const poll = useCallback(async () => {
     try {
-      setM(await getMarket());
-      setError(null);
-    } catch (e) {
-      setError(e.message);
+      if (!MOCK && !(await nodeUrl())) throw new Error("no node");
+      setMarkets(await node.markets());
+      setStatus("live");
+    } catch {
+      setStatus("offline");
     }
   }, []);
 
   useEffect(() => {
-    refresh();
-    const t = setInterval(refresh, MARKET_POLL_MS);
+    poll();
+    const t = setInterval(poll, 10000);
     return () => clearInterval(t);
-  }, [refresh]);
+  }, [poll]);
 
-  // `?state=claimed` opens straight on the payout, for screenshots and the video.
-  useEffect(() => {
-    if (!m || routedClaim.current || START !== "claimed" || PUBLIC) return;
-    routedClaim.current = true;
-    const t = m.my_tickets?.find((x) => x.state === "claimed");
-    if (t) setRoute({ name: "claim", commitment: t.commitment });
-  }, [m]);
+  const now = Date.now() / 1000;
+  const current = (markets || []).find((m) => m.phase === "open" && m.close_ts > now) || null;
+  const mine = load().length > 0;
 
-  // A ticket still sealing shows its live count on the market screen too.
-  const pending = !PUBLIC && m?.my_tickets?.some((t) => t.state === "pending");
-  useEffect(() => {
-    if (!pending || route.name === "sealing") return;
-    const id = rememberedJob()?.id;
-    if (!id) return;
-    let alive = true;
-    const tick = () =>
-      getJob(id)
-        .then((j) => {
-          if (!alive) return;
-          setJob(j);
-          if (j.stage === "done") refresh();
-        })
-        .catch(() => {});
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [pending, route.name, refresh]);
-
-  const toMarket = () => {
-    setRoute({ name: "market" });
-    refresh();
-    window.scrollTo(0, 0);
-  };
-
-  if (!m)
-    return (
-      <div className="app">
-        <NavBar />
-        <div className="loading">
-          {error ? (
-            <>
-              <p className="title3">Could not load the market</p>
-              <p className="body-2">{error}</p>
-              <button className="pill-btn" onClick={refresh}>
-                Try again
-              </button>
-            </>
-          ) : (
-            <Ring progress={0} size={40} stroke={4} busy />
-          )}
-        </div>
-      </div>
-    );
-
-  if (route.name === "sealing")
-    return (
-      <div className="app screen-enter" key="sealing">
-        <Sealing jobId={route.job} onHide={toMarket} onDone={toMarket} />
-      </div>
-    );
-
-  if (route.name === "claim")
-    return (
-      <div className="app screen-enter" key="claim">
-        <Claim m={m} commitment={route.commitment} onDone={toMarket} />
-      </div>
-    );
-
-  const resolved = m.phase === "resolved" || m.phase === "swept";
   return (
-    <div className={`app ${!PUBLIC && m.phase === "open" ? "has-action" : ""}`} key="market">
-      <NavBar />
-      <div className="screen-enter">
-        {resolved ? (
-          <Resolved
-            m={m}
-            onChange={refresh}
-            onClaimed={async (c) => {
-              await refresh();
-              setRoute({ name: "claim", commitment: c });
-            }}
-            onOpenClaim={(c) => setRoute({ name: "claim", commitment: c })}
-          />
-        ) : (
-          <Market
-            m={m}
-            job={job}
-            onBet={() => setSheet(true)}
-            onOpenJob={() => {
-              const id = rememberedJob()?.id;
-              if (id) setRoute({ name: "sealing", job: id });
-            }}
-          />
-        )}
-      </div>
-      {!PUBLIC && (
+    <>
+      <nav className="nav">
+        <div className="nav__in">
+          <a className="nav__mark" href="#top">
+            Sealed
+          </a>
+          <div className="nav__links">
+            {mine && <a href="#your-bets">Your bets</a>}
+            <a href="#copy-bots">Why sealed</a>
+            <a href="#post-quantum">Falcon</a>
+            <span className={`net net--${status}`}>{status === "live" ? "Devnet, live" : status === "offline" ? "Devnet, paused" : "Devnet"}</span>
+          </div>
+        </div>
+      </nav>
+
+      <main id="top">
+        <Hero market={current} status={status} onSeal={(side) => setBetting({ market: current, side })} />
+        <YourBets markets={markets} tick={tick} />
+        <CopyBot />
+        <PostQuantum />
+        <PastHours markets={markets} />
+      </main>
+
+      <footer className="foot">
+        <div className="wrap">
+          <p>
+            Sealed runs on Solana devnet with test dollars. A bet is a withdrawal from the Vineland privacy layer,
+            proven with a post-quantum STARK and verified on Solana, into a ticket that carries only a commitment.
+          </p>
+          <p>
+            New in this hackathon: the market program, Falcon signatures for the bettor and the oracle, hourly markets
+            with a signed CoinGecko price, and the copy-bot run.
+          </p>
+        </div>
+      </footer>
+
+      {betting && (
         <BetSheet
-          open={sheet}
-          m={m}
-          onClose={() => setSheet(false)}
-          onStarted={(id) => {
-            setSheet(false);
-            setTimeout(() => setRoute({ name: "sealing", job: id }), 260);
+          market={betting.market}
+          side={betting.side}
+          onClose={() => {
+            setBetting(null);
+            setTick((x) => x + 1);
+          }}
+          onSealed={() => {
+            setTick((x) => x + 1);
+            poll();
           }}
         />
       )}
-    </div>
+    </>
   );
 }

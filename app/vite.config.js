@@ -6,4 +6,6 @@ export default defineConfig({
   plugins: [react()],
   base: process.env.VITE_BASE || "/",
   build: { outDir: "dist", emptyOutDir: true },
+  // falcon-wasm/pkg lives next to app/, one level up.
+  server: { fs: { allow: [".."] } },
 });
