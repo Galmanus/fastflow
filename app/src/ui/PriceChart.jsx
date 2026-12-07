@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { node } from "../node.js";
+import { assetOf, usd } from "../market.js";
 
 const W = 980;
 const H = 260;
@@ -13,6 +14,7 @@ function fmtTime(ts) {
 // The line grows toward the right edge as the hour runs out.
 export default function PriceChart({ market }) {
   const target = market.price_open;
+  const asset = assetOf(market);
   const end = market.close_ts;
   const start = end - 3600;
   const [points, setPoints] = useState([]);
@@ -21,13 +23,15 @@ export default function PriceChart({ market }) {
   useEffect(() => {
     let alive = true;
     const now = Math.floor(Date.now() / 1000);
+    setPoints([]);
+    setLast(null);
     node
-      .history(start, Math.min(now, end))
+      .history(asset, start, Math.min(now, end))
       .then((h) => alive && setPoints(h.points.filter(([t]) => t >= start)))
       .catch(() => {});
     const tick = async () => {
       try {
-        const p = await node.price();
+        const p = await node.price(asset);
         if (!alive) return;
         setLast(p);
         setPoints((pts) => (pts.length && pts[pts.length - 1][0] >= p.ts ? pts : [...pts, [Math.min(p.ts, end), p.usd]]));
@@ -39,14 +43,14 @@ export default function PriceChart({ market }) {
       alive = false;
       clearInterval(iv);
     };
-  }, [start, end]);
+  }, [start, end, asset]);
 
   const g = useMemo(() => {
     if (!points.length || target == null) return null;
     const ys = points.map((p) => p[1]).concat(target);
     let lo = Math.min(...ys);
     let hi = Math.max(...ys);
-    const pad = Math.max((hi - lo) * 0.25, 0.05);
+    const pad = Math.max((hi - lo) * 0.25, target * 0.0008);
     lo -= pad;
     hi += pad;
     const x = (t) => PAD.l + ((t - start) / (end - start)) * (W - PAD.l - PAD.r);
@@ -64,15 +68,15 @@ export default function PriceChart({ market }) {
   return (
     <figure className={`chart ${diff == null ? "" : up ? "chart--up" : "chart--down"}`}>
       <figcaption className="chart__read">
-        <span className="chart__label">SOL right now</span>
-        <span className="chart__price num">{price != null ? `$${price.toFixed(2)}` : "…"}</span>
+        <span className="chart__label">{asset} right now</span>
+        <span className="chart__price num">{price != null ? `$${usd(price)}` : "…"}</span>
         <span className="chart__diff num">
           {diff == null
-            ? `Target $${target?.toFixed(2)}`
-            : `${up ? "Above" : "Below"} the $${target.toFixed(2)} target by $${Math.abs(diff).toFixed(2)}`}
+            ? `Target $${usd(target ?? 0)}`
+            : `${up ? "Above" : "Below"} the $${usd(target)} target by $${usd(Math.abs(diff))}`}
         </span>
       </figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="SOL price this hour against the target">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`${asset} price this hour against the target`}>
         <defs>
           <linearGradient id="chart-fill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="currentColor" stopOpacity="0.16" />

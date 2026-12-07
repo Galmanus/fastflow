@@ -1004,3 +1004,54 @@ p {
   margin-left: auto;
   margin-right: auto;
 }
+
+/* ---- asset tabs --------------------------------------------------------- */
+.assets {
+  display: inline-grid;
+  grid-auto-flow: column;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 36px;
+  background: var(--band);
+  border-radius: 16px;
+}
+.asset {
+  display: grid;
+  gap: 1px;
+  min-width: 128px;
+  padding: 9px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  transition: background 0.3s var(--spring), box-shadow 0.3s var(--spring);
+}
+.asset:hover:not(.is-on) {
+  background: rgba(0, 0, 0, 0.04);
+}
+.asset.is-on {
+  background: var(--canvas);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04);
+}
+.asset__sym {
+  font-size: 15px;
+  font-weight: 600;
+}
+.asset__px {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+@media (max-width: 734px) {
+  .assets {
+    display: grid;
+    grid-auto-columns: 1fr;
+    width: 100%;
+    margin-bottom: 28px;
+  }
+  .asset {
+    min-width: 0;
+    padding: 8px 6px;
+  }
+}

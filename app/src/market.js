@@ -12,11 +12,19 @@ export function resolvesAt(m) {
   return m.close_ts;
 }
 
+export const ASSETS = { SOL: "Solana", BTC: "Bitcoin", ETH: "Ethereum" };
+
+export function assetOf(m) {
+  return m.asset || (m.question.match(/Will (\w+)\/USD/) || [])[1] || "SOL";
+}
+
+export const usd = (v) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
 export function headline(m) {
   const price = m.price_open ?? Number((m.question.match(/\$([\d.]+)/) || [])[1]);
   if (!price) return m.question;
   const at = new Date(resolvesAt(m) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return `Will SOL be above $${price.toFixed(2)} at ${at}?`;
+  return `Will ${assetOf(m)} be above $${usd(price)} at ${at}?`;
 }
 
 export function clock(secs) {

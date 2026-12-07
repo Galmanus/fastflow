@@ -41,8 +41,8 @@ const real = {
   destination: (owner) => call("POST", "/api/destination", { owner }),
   reveal: (c, body) => call("POST", `/api/tickets/${c}/reveal`, body),
   claim: (c, body) => call("POST", `/api/tickets/${c}/claim`, body),
-  price: () => call("GET", "/api/price"),
-  history: (from, to) => call("GET", `/api/price/history?from=${from}&to=${to}`),
+  price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
+  history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),
   tickets: (market) => call("GET", `/api/market/${market}/tickets`),
 };
 
@@ -82,10 +82,16 @@ function mockNode() {
   }));
   const jobs = {};
   // A deterministic stand-in price path around the threshold.
+  const BASE = { SOL: 59.63, BTC: 91234.5, ETH: 3012.4 };
   const walk = (t) => 59.63 + 0.18 * Math.sin(t / 420) + 0.07 * Math.sin(t / 97) + 0.03 * Math.sin(t / 23);
   return {
     health: async () => ({ ok: true, unspent_notes: 12, relayer_sol: 6.2, queue: 0 }),
-    markets: async () => [open, ...past],
+    markets: async () => [
+      { ...open, asset: "SOL" },
+      { ...open, asset: "BTC", market: "BtcMockaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", question: "Will BTC/USD be above $91234.50 at 21:00 UTC on Dec 7, 2026?", price_open: 91234.5, sealed_count: 7, pot: 7 * 980300 },
+      { ...open, asset: "ETH", market: "EthMockaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", question: "Will ETH/USD be above $3012.40 at 21:00 UTC on Dec 7, 2026?", price_open: 3012.4, sealed_count: 2, pot: 2 * 980300 },
+      ...past,
+    ],
     bet: async (_m, commitment, mode = "fast") => {
       const id = Math.random().toString(16).slice(2);
       jobs[id] = { t0: Date.now(), commitment, fast: mode === "fast" };
@@ -115,10 +121,10 @@ function mockNode() {
     destination: async () => ({ token_account: "C8mSmockmockmockmockmockmockmockmockmockkYrV" }),
     reveal: async () => ({ signature: "2M3taQZsjWGo2ouSW2Uzyx2iQogTcPm5AQNGFu2sVzAxR5qBHYiyD6q2P89cDwGiaPs1VZXTDERWeVaE8p2hV7GG" }),
     claim: async () => ({ signature: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" }),
-    price: async () => ({ usd: walk(now()), ts: now(), source: "mock" }),
-    history: async (from, to) => {
+    price: async (asset = "SOL") => ({ usd: walk(now()) * BASE[asset] / 59.63, ts: now(), source: "mock" }),
+    history: async (asset, from, to) => {
       const pts = [];
-      for (let t = from; t <= to; t += 60) pts.push([t, walk(t)]);
+      for (let t = from; t <= to; t += 60) pts.push([t, (walk(t) * BASE[asset]) / 59.63]);
       return { points: pts, source: "mock" };
     },
     tickets: async () =>

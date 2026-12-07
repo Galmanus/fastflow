@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { clock, dollars, headline } from "../market.js";
 import { sealRun } from "../run.js";
 import PriceChart from "./PriceChart.jsx";
+import AssetTabs from "./AssetTabs.jsx";
 
 function useNow() {
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -21,7 +22,7 @@ export const MODES = {
   },
 };
 
-export default function Hero({ market, status, onSeal, onReplay }) {
+export default function Hero({ market, status, onSeal, onReplay, assets = [], asset, onAsset }) {
   const now = useNow();
   const [side, setSide] = useState(null);
   const [mode, setMode] = useState("fast");
@@ -48,6 +49,7 @@ export default function Hero({ market, status, onSeal, onReplay }) {
   const closed = left <= 0;
   return (
     <section className="hero">
+      <AssetTabs assets={assets} value={asset} onChange={onAsset} />
       <p className="hero__clock">
         {closed ? "This hour is closed" : <>Closes in <span className="num">{clock(left)}</span></>}
       </p>

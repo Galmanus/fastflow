@@ -9,7 +9,7 @@ import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
 import HowItWorks from "./ui/HowItWorks.jsx";
 import SealedWall from "./ui/SealedWall.jsx";
 import { connect, disconnect, useWallet } from "./wallet.js";
-import { short } from "./market.js";
+import { short, assetOf, ASSETS } from "./market.js";
 
 // The market the recorded bet was sealed into (devnet, 7 Dec 2026), for the replay.
 const RECORDED = { market: "11111111111111111111111111111111", question: "The whale's bet in the copy-bot run" };
@@ -20,6 +20,7 @@ export default function App() {
   const [betting, setBetting] = useState(null);
   const [tick, setTick] = useState(0);
   const wallet = useWallet();
+  const [asset, setAsset] = useState("SOL");
 
   const poll = useCallback(async () => {
     try {
@@ -38,7 +39,12 @@ export default function App() {
   }, [poll]);
 
   const now = Date.now() / 1000;
-  const current = (markets || []).find((m) => m.phase === "open" && m.close_ts > now) || null;
+  // The soonest-closing open market of each asset.
+  const open = (markets || []).filter((m) => m.phase === "open" && m.close_ts > now).sort((a, b) => a.close_ts - b.close_ts);
+  const byAsset = {};
+  for (const m of open) byAsset[assetOf(m)] ||= m;
+  const assets = Object.keys(ASSETS).filter((a) => byAsset[a]);
+  const current = byAsset[asset] || open[0] || null;
   const mine = load().length > 0;
 
   return (
@@ -72,6 +78,9 @@ export default function App() {
           status={status}
           onSeal={(side, mode) => setBetting({ market: current, side, mode })}
           onReplay={() => setBetting({ market: RECORDED, side: "yes", replay: true })}
+          assets={assets}
+          asset={current ? assetOf(current) : asset}
+          onAsset={setAsset}
         />
         <YourBets markets={markets} tick={tick} />
         <SealedWall market={current} key={tick} />
