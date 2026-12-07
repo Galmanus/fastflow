@@ -1,0 +1,26 @@
+[package]
+name = "falcon-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "The bettor's FN-DSA-512 (Falcon) key, in the browser: keygen, ticket commitment, payout signature. Same definitions as programs/vineland-market."
+license = "Unlicense"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# FN-DSA (Falcon), pre-FIPS 206 implementation by Thomas Pornin; the program
+# verifies with fn-dsa-vrfy =0.4.0 from the same source.
+fn-dsa = "=0.4.0"
+sha2 = "=0.10.9"
+rand_core = { version = "0.6", features = ["getrandom"] }
+# Browser randomness (crypto.getRandomValues) for keygen and signing.
+getrandom = { version = "=0.2.17", features = ["js"] }
+wasm-bindgen = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+
+[workspace]
