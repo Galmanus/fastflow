@@ -41,6 +41,8 @@ const real = {
   destination: (owner) => call("POST", "/api/destination", { owner }),
   reveal: (c, body) => call("POST", `/api/tickets/${c}/reveal`, body),
   claim: (c, body) => call("POST", `/api/tickets/${c}/claim`, body),
+  autocollect: (c, body) => call("POST", `/api/tickets/${c}/autocollect`, body),
+  autoStatus: (c) => call("GET", `/api/tickets/${c}/autocollect`),
   price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
   history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),
   tickets: (market) => call("GET", `/api/market/${market}/tickets`),
@@ -121,6 +123,8 @@ function mockNode() {
     destination: async () => ({ token_account: "C8mSmockmockmockmockmockmockmockmockmockkYrV" }),
     reveal: async () => ({ signature: "2M3taQZsjWGo2ouSW2Uzyx2iQogTcPm5AQNGFu2sVzAxR5qBHYiyD6q2P89cDwGiaPs1VZXTDERWeVaE8p2hV7GG" }),
     claim: async () => ({ signature: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" }),
+    autocollect: async () => ({ ok: true }),
+    autoStatus: async () => ({ state: "waiting" }),
     price: async (asset = "SOL") => ({ usd: walk(now()) * BASE[asset] / 59.63, ts: now(), source: "mock" }),
     history: async (asset, from, to) => {
       const pts = [];

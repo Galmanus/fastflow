@@ -1,6 +1,33 @@
 import { useEffect, useMemo, useState } from "react";
 import { node } from "../node.js";
-import { assetOf, usd } from "../market.js";
+import { assetOf, usd, clock } from "../market.js";
+import { load } from "../tickets.js";
+
+// Only this device knows which side its tickets are on, so only it can keep score.
+// Same rule as the oracle (client/src/bin/vsm.rs): Yes wins only if the close is above.
+function Score({ market, price }) {
+  const mine = load().filter((t) => t.market === market.market && t.side && t.state !== "sending");
+  if (!mine.length || price == null) return null;
+  const yesWins = price > market.price_open;
+  const gap = usd(Math.abs(price - market.price_open));
+  if (mine.length === 1) {
+    const s = mine[0].side;
+    const ahead = (s === "yes") === yesWins;
+    return (
+      <p className={`score ${ahead ? "score--ahead" : "score--behind"}`}>
+        Your {s === "yes" ? "Yes" : "No"} is {ahead ? "winning" : "behind"}
+        {price !== market.price_open && <> by <span className="num">${gap}</span></>}. Only you can see this.
+      </p>
+    );
+  }
+  const ahead = mine.filter((t) => (t.side === "yes") === yesWins).length;
+  return (
+    <p className={`score ${ahead ? "score--ahead" : "score--behind"}`}>
+      <span className="num">{ahead}</span> of your <span className="num">{mine.length}</span> bets are winning right
+      now. Only you can see this.
+    </p>
+  );
+}
 
 const W = 980;
 const H = 260;
@@ -19,6 +46,13 @@ export default function PriceChart({ market }) {
   const start = end - 3600;
   const [points, setPoints] = useState([]);
   const [last, setLast] = useState(null);
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const left = end - now;
+  const final = left > 0 && left <= 60;
 
   useEffect(() => {
     let alive = true;
@@ -37,11 +71,17 @@ export default function PriceChart({ market }) {
         setPoints((pts) => (pts.length && pts[pts.length - 1][0] >= p.ts ? pts : [...pts, [Math.min(p.ts, end), p.usd]]));
       } catch {}
     };
-    tick();
-    const iv = setInterval(tick, 15000);
+    // Every 15 s, every 5 s in the final minute.
+    let timer;
+    const loop = async () => {
+      await tick();
+      if (!alive) return;
+      timer = setTimeout(loop, end - Date.now() / 1000 <= 60 ? 5000 : 15000);
+    };
+    loop();
     return () => {
       alive = false;
-      clearInterval(iv);
+      clearTimeout(timer);
     };
   }, [start, end, asset]);
 
@@ -66,7 +106,7 @@ export default function PriceChart({ market }) {
   const up = diff != null && diff > 0;
 
   return (
-    <figure className={`chart ${diff == null ? "" : up ? "chart--up" : "chart--down"}`}>
+    <figure className={`chart ${diff == null ? "" : up ? "chart--up" : "chart--down"}${final ? " chart--final" : ""}`}>
       <figcaption className="chart__read">
         <span className="chart__label">{asset} right now</span>
         <span className="chart__price num">{price != null ? `$${usd(price)}` : "…"}</span>
@@ -75,6 +115,12 @@ export default function PriceChart({ market }) {
             ? `Price to beat $${usd(target ?? 0)}`
             : `$${usd(Math.abs(diff))} ${up ? "above" : "below"} the price to beat, $${usd(target)}`}
         </span>
+        <Score market={market} price={price} />
+        {final && (
+          <span className="chart__final num" aria-live="polite">
+            Final minute: {clock(left)}
+          </span>
+        )}
       </figcaption>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`${asset} price this hour against the target`}>
         <defs>

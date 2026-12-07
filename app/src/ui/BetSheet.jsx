@@ -5,6 +5,50 @@ import { upsert, backup } from "../tickets.js";
 import { headline, pubkeyHex, tx } from "../market.js";
 import { copycat, falconFacts, sealRun } from "../run.js";
 import SealRing from "./SealRing.jsx";
+import { armAutoCollect } from "../autocollect.js";
+import { connect, current } from "../wallet.js";
+
+function AutoPay({ ticket, market }) {
+  const [state, setState] = useState(() => (current() ? "arming" : "off"));
+  const arm = async (owner) => {
+    setState("arming");
+    try {
+      await armAutoCollect(ticket, market, owner);
+      setState("armed");
+    } catch {
+      setState("failed");
+    }
+  };
+  useEffect(() => {
+    const w = current();
+    if (w) arm(w.address);
+  }, []);
+  // Claims open when the reveal window ends: 10 minutes after the hour (the oracle's window).
+  const at = new Date((market.close_ts + 600 + 30) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (state === "armed")
+    return (
+      <p className="autopay autopay--on">
+        If you win, your winnings land in your wallet on their own soon after {at}. You don't need to come back.
+      </p>
+    );
+  if (state === "arming") return <p className="autopay">Setting up automatic payout…</p>;
+  if (state === "failed")
+    return <p className="autopay">Automatic payout could not be set up. You can still collect under Your bets.</p>;
+  return (
+    <div className="autopay">
+      <p>Connect a wallet and your winnings arrive on their own. No need to come back.</p>
+      <button
+        className="cta cta--small"
+        onClick={async () => {
+          const w = await connect().catch(() => null);
+          if (w) arm(w.address);
+        }}
+      >
+        Get paid automatically
+      </button>
+    </div>
+  );
+}
 
 const STAGE = {
   key: "Creating your private key",
@@ -182,6 +226,7 @@ export default function BetSheet({ market, side, mode = "fast", replay = false, 
                     </a>
                   )}
                 </p>
+                <AutoPay ticket={ticket} market={market} />
                 <div className="sheet__actions">
                   <button className="cta" onClick={onClose}>
                     Done

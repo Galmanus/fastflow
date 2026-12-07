@@ -14,6 +14,10 @@
 //!   POST /api/tickets/:c/reveal           {market, side, salt, key_hash} -> {tx}
 //!   POST /api/tickets/:c/claim            {market, destination, vk, sig} -> {tx}
 //!   POST /api/tickets/:c/refund           {market, side, salt, key_hash, destination, vk, sig} -> {tx}
+//!   POST /api/tickets/:c/autocollect      {market, round, ciphertext} -> {ok}   a payout bundle
+//!        timelock-encrypted (drand quicknet, tlock) to the market's close; bot/autocollect.mjs
+//!        opens it after the round, reveals a winner and claims. Nobody can open it before.
+//!   GET  /api/tickets/:c/autocollect      {state: none|waiting|revealed|paid|lost|failed, ...}
 //!
 //! Every action runs the `vsm` binary next to this one, so the app and the CLI
 //! drive the exact same code path, and `vsm` refuses a relay the program would
@@ -32,7 +36,9 @@ use tiny_http::{Header, Method, Request, Response, Server};
 /// One sealed bet took 16:26:39 -> 16:38:13 on devnet (07/12): ~11.5 min. A bet
 /// must seal before its market closes, so a queue slot is budgeted at 13 min.
 const BET_SECS: i64 = 13 * 60;
-const MAX_BODY: usize = 8 * 1024;
+const MAX_BODY: usize = 24 * 1024;
+/// A payout bundle (vk + Falcon signature + reveal secrets) armored by tlock is ~6 KiB.
+const MAX_CIPHERTEXT: usize = 16 * 1024;
 
 #[derive(Clone, Default)]
 struct Job {
@@ -360,6 +366,66 @@ fn destination(node: &Node, b: &Value) -> Reply {
     }
 }
 
+fn autocollect_dir() -> PathBuf {
+    let d = PathBuf::from(std::env::var("HOME").unwrap()).join(".vineland/devnet/sealed/autocollect");
+    if !d.is_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    d
+}
+
+/// Store a timelocked payout bundle for a sealed ticket. The node cannot read it before the
+/// round; it checks only that the ticket exists and is still sealed.
+fn autocollect_put(node: &Node, c: &str, b: &Value) -> Reply {
+    let r = (|| -> Result<Reply, Reply> {
+        let m = field(b, "market", is_pubkey)?;
+        let round = b["round"].as_u64().filter(|r| *r > 0).ok_or((400, json!({"error": "missing or malformed round"})))?;
+        let ct = field(b, "ciphertext", |s| {
+            s.len() <= MAX_CIPHERTEXT
+                && s.starts_with("-----BEGIN AGE ENCRYPTED FILE-----")
+                && s.bytes().all(|x| x == b'\n' || x == b'\r' || (0x20..0x7f).contains(&x))
+        })?;
+        let dir = autocollect_dir();
+        if let Ok(st) = std::fs::read(dir.join(format!("{c}.status.json"))) {
+            let st: Value = serde_json::from_slice(&st).unwrap_or(Value::Null);
+            if st["state"].as_str().is_some_and(|s| s != "waiting") {
+                return Err((409, json!({"error": "this ticket is already being collected"})));
+            }
+        }
+        let (code, t) = vsm_json(node, &["ticket", "--market", m, "--commitment", c]);
+        if code != 200 {
+            return Err((code, t));
+        }
+        match t["state"].as_str() {
+            Some("sealed") => {}
+            Some("none") | None => return Err((404, json!({"error": "no such ticket on this market"}))),
+            Some(s) => return Err((409, json!({"error": format!("ticket is {s}, not sealed")}))),
+        }
+        let entry = json!({"commitment": c, "market": m, "round": round, "ciphertext": ct, "created": now()});
+        let tmp = dir.join(format!("{c}.json.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec(&entry).unwrap()).map_err(|e| (500, json!({"error": format!("store: {e}")})))?;
+        std::fs::rename(&tmp, dir.join(format!("{c}.json"))).map_err(|e| (500, json!({"error": format!("store: {e}")})))?;
+        Ok((200, json!({"ok": true})))
+    })();
+    r.unwrap_or_else(|e| e)
+}
+
+fn autocollect_get(c: &str) -> Reply {
+    let dir = autocollect_dir();
+    if !dir.join(format!("{c}.json")).is_file() {
+        return (200, json!({"state": "none"}));
+    }
+    match std::fs::read(dir.join(format!("{c}.status.json"))).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        Some(st) => (200, st),
+        None => (200, json!({"state": "waiting"})),
+    }
+}
+
 fn health(node: &Node) -> Reply {
     let s = state();
     let unspent = s["members"].as_array().map(|m| m.iter().filter(|m| m["spent"] == false).count()).unwrap_or(0);
@@ -442,7 +508,7 @@ fn handle(node: Arc<Node>, mut req: Request) {
     let mut raw = Vec::new();
     let _ = req.as_reader().take(MAX_BODY as u64 + 1).read_to_end(&mut raw);
     if raw.len() > MAX_BODY {
-        return respond_json(&node, req, (413, json!({"error": "body over 8 KiB"})));
+        return respond_json(&node, req, (413, json!({"error": "body over 24 KiB"})));
     }
     let body: Value = if raw.is_empty() { Value::Null } else { serde_json::from_slice(&raw).unwrap_or(Value::Null) };
     let q = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}=")).map(String::from));
@@ -470,6 +536,9 @@ fn handle(node: Arc<Node>, mut req: Request) {
         (Method::Post, ["tickets", c, "reveal"]) if is_hex(c, 32) => reveal(&node, &c.to_lowercase(), &body),
         (Method::Post, ["tickets", c, "claim"]) if is_hex(c, 32) => pay(&node, &c.to_lowercase(), &body, false),
         (Method::Post, ["tickets", c, "refund"]) if is_hex(c, 32) => pay(&node, &c.to_lowercase(), &body, true),
+        (Method::Post, ["tickets", c, "autocollect"]) if is_hex(c, 32) => autocollect_put(&node, &c.to_lowercase(), &body),
+        (Method::Get, ["tickets", c, "autocollect"]) if is_hex(c, 32) => autocollect_get(&c.to_lowercase()),
+        (_, ["tickets", _, "autocollect"]) => (400, json!({"error": "commitment must be 32 bytes of hex"})),
         _ => (404, json!({"error": "no such endpoint"})),
     };
     respond_json(&node, req, reply);

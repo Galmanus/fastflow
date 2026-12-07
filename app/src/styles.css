@@ -1104,3 +1104,57 @@ p {
     padding: 14px 8px;
   }
 }
+
+/* ---- automatic payout --------------------------------------------------- */
+.autopay {
+  margin: 16px 0 0;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: var(--band);
+  font-size: 15px;
+  color: var(--ink-2);
+  text-align: left;
+}
+.autopay p {
+  margin: 0 0 10px;
+}
+.autopay--on {
+  color: var(--ink);
+}
+
+/* ---- private live score and the final minute ---------------------------- */
+.score {
+  justify-self: start;
+  margin: 10px 0 0;
+  padding: 8px 14px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 500;
+  background: var(--band);
+  color: var(--ink);
+}
+.score--ahead {
+  background: rgba(26, 163, 74, 0.12);
+  color: #137a37;
+}
+.score--behind {
+  background: rgba(227, 52, 47, 0.1);
+  color: #b4231f;
+}
+.chart__final {
+  margin-top: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.chart--final .chart__pulse {
+  animation-duration: 0.9s;
+}
+.chart--final .chart__line {
+  stroke-width: 3.5;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart__pulse {
+    animation: none;
+  }
+}
