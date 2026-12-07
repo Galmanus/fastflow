@@ -9,6 +9,7 @@
 //!   vsm claim --market <pk> [--ticket <C>]          pay this machine's revealed tickets
 //!   vsm sweep --market <pk>
 //!   vsm status --market <pk> [--json] [--public]
+//!   vsm close-buffer --buffer <pk>                  rent back from a bet interrupted mid-verification
 //!
 //! State (keys, notes, ticket secrets) lives in ~/.vineland/devnet/sealed/,
 //! never in the repo. Devnet only: the RPC is refused if it is mainnet.
@@ -165,8 +166,9 @@ fn main() {
         "claim" => claim(&pkey(&need(&args, "--market")), arg(&args, "--ticket")),
         "sweep" => sweep(&pkey(&need(&args, "--market"))),
         "status" => status(&pkey(&need(&args, "--market")), args.iter().any(|a| a == "--json"), args.iter().any(|a| a == "--public")),
+        "close-buffer" => close_buffer(&pkey(&need(&args, "--buffer"))),
         _ => {
-            eprintln!("{}", include_str!("vsm.rs").lines().skip(2).take(10).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
+            eprintln!("{}", include_str!("vsm.rs").lines().skip(2).take(11).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
             std::process::exit(if cmd == "help" || cmd == "--help" { 0 } else { 2 })
         }
     }
@@ -322,6 +324,8 @@ fn bet(market: &Pubkey, side: u8, json: bool) {
     let nullifier = bundle.nullifier_bytes();
 
     let buffer = Keypair::new();
+    // Printed first so an interrupted bet can be cleaned up with `vsm close-buffer`.
+    eprintln!("  verifier buffer {}", buffer.pubkey());
     let plan = staged_withdraw_txs(&VERIFIER_ID, &relayer.pubkey(), &buffer.pubkey(), &bundle);
     let total = plan.len();
     progress(json, "verifying", 0, total);
@@ -357,6 +361,15 @@ fn bet(market: &Pubkey, side: u8, json: bool) {
     if !json {
         println!("sealed ticket {}", hex::encode(c));
     }
+}
+
+/// A bet killed mid-verification leaves its buffer behind, and the buffer's own
+/// key died with the process. Closing needs only the relayer (the authority).
+fn close_buffer(buffer: &Pubkey) {
+    let r = rpc();
+    let relayer = key(&load().relayer);
+    let ix = staged_client::close(&VERIFIER_ID, buffer, &relayer.pubkey(), &relayer.pubkey());
+    land(&r, "close verifier buffer (rent back)", &[ix], &relayer, &[]);
 }
 
 fn rand_bytes() -> [u8; 32] {
