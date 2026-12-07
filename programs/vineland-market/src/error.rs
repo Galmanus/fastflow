@@ -42,7 +42,7 @@ pub enum MarketError {
     RevealWindowClosed,
     #[msg("the ticket is not revealed")]
     NotRevealed,
-    #[msg("the payout account does not belong to the ticket's payout wallet")]
+    #[msg("the destination is not a token account of the market's mint")]
     WrongPayoutAccount,
     #[msg("the resolve deadline has not passed")]
     DeadlineNotPassed,
@@ -54,4 +54,6 @@ pub enum MarketError {
     PastDeadline,
     #[msg("revealed winners have not all been paid; claims are permissionless, pay them first")]
     UnclaimedWinners,
+    #[msg("the bettor key is not an FN-DSA-512 key whose sha256 is the given key hash")]
+    BadBettorKey,
 }

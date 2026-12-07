@@ -3,10 +3,14 @@
 //! Nobody, the operator included, can see who bet or which side until the
 //! market resolves. Amounts are public. A bet is a Vineland withdrawal whose
 //! proof-bound recipient is this market's escrow for the ticket commitment
-//! `C = sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)`; the ticket only
-//! seals after the market checks the verifier's buffer and the pool's
-//! spent-nullifier record. The outcome is signed with FN-DSA-512 (Falcon) and
-//! verified here. Winners reveal (side, salt, payout) and claim to `payout`;
+//! `C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(bettor vk))`; the
+//! ticket only seals after the market checks the verifier's buffer and the
+//! pool's spent-nullifier record.
+//!
+//! Post-quantum end to end: the outcome is signed with the resolver's FN-DSA-512
+//! (Falcon) key, and a ticket's money only moves on a Falcon signature by the
+//! bettor's own key over `sha256("vsm-payout-v2" ‖ market ‖ C ‖ destination)`.
+//! Winners reveal (side, salt, key hash) and claim to any destination they sign;
 //! losers never reveal.
 
 use anchor_lang::prelude::*;
@@ -19,7 +23,9 @@ pub mod state;
 use error::MarketError;
 use state::*;
 
-declare_id!("6kwvkZuQFu1sfurAxku5xQhXPitm65PYKe3ZoTF54YGD");
+// v2. v1 (6kwvkZuQFu1sfurAxku5xQhXPitm65PYKe3ZoTF54YGD, ed25519 payout keys)
+// stays deployed untouched so its markets keep settling.
+declare_id!("BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N");
 
 /// The Vineland pool program (unchanged, devnet).
 pub const POOL_ID: Pubkey = pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VXi");
@@ -43,7 +49,8 @@ const B_PROOFS: usize = 2432;
 const FINAL_SETTLEABLE: u8 = 1;
 const KIND_CROWD_BOUND: u8 = 0x83;
 
-pub const TICKET_DOMAIN: &[u8] = b"vsm-ticket-v1";
+pub const TICKET_DOMAIN: &[u8] = b"vsm-ticket-v2";
+pub const PAYOUT_DOMAIN: &[u8] = b"vsm-payout-v2";
 pub const RESOLVE_DOMAIN: &[u8] = b"vsm-resolve-v1";
 pub const OUTCOME_NO: u8 = 0;
 pub const OUTCOME_YES: u8 = 1;
@@ -95,7 +102,7 @@ pub mod vineland_market {
         t.market = m.key();
         t.commitment = commitment;
         t.state = TICKET_PENDING;
-        t.payout = Pubkey::default();
+        t.key_hash = [0u8; 32];
         t.bump = ctx.bumps.ticket;
         t.escrow_bump = ctx.bumps.escrow;
         Ok(())
@@ -162,40 +169,43 @@ pub mod vineland_market {
         Ok(())
     }
 
-    /// A winner opens its ticket. Anyone may submit it: `payout` is inside the
-    /// commitment, so a copied reveal still pays the original bettor.
-    pub fn reveal(ctx: Context<Reveal>, side: u8, salt: [u8; 32], payout: Pubkey) -> Result<()> {
+    /// A winner opens its ticket. Anyone may submit it: the key hash is inside
+    /// the commitment, and only that key can sign the claim, so a copied reveal
+    /// gains the copier nothing.
+    pub fn reveal(ctx: Context<Reveal>, side: u8, salt: [u8; 32], key_hash: [u8; 32]) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &ctx.accounts.market;
         require!(m.phase != PHASE_OPEN, MarketError::NotResolved);
         require!(now < reveal_end(m), MarketError::RevealWindowClosed);
         let t = &ctx.accounts.ticket;
         require!(t.state == TICKET_SEALED, MarketError::TicketNotSealed);
-        require!(commitment_of(&m.key(), side, &salt, &payout) == t.commitment, MarketError::CommitmentMismatch);
+        require!(commitment_of(&m.key(), side, &salt, &key_hash) == t.commitment, MarketError::CommitmentMismatch);
         require!(side == m.outcome, MarketError::LosingSide);
 
         let t = &mut ctx.accounts.ticket;
         t.state = TICKET_REVEALED;
-        t.payout = payout;
+        t.key_hash = key_hash;
         let m = &mut ctx.accounts.market;
         m.winners = m.winners.checked_add(1).ok_or(MarketError::BadConfig)?;
         Ok(())
     }
 
-    /// After the reveal window, pays one revealed winner its share. The share is
-    /// fixed on the first claim, so earlier claims never shrink later ones.
-    pub fn claim(ctx: Context<Claim>) -> Result<()> {
+    /// After the reveal window, pays one revealed winner its share, to the
+    /// destination its Falcon key signed. The share is fixed on the first claim,
+    /// so earlier claims never shrink later ones.
+    pub fn claim(ctx: Context<Claim>, sig: Vec<u8>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &ctx.accounts.market;
         require!(m.phase == PHASE_RESOLVED, MarketError::NotResolved);
         require!(now >= reveal_end(m), MarketError::RevealWindowOpen);
         require!(ctx.accounts.ticket.state == TICKET_REVEALED, MarketError::NotRevealed);
+        let a = &ctx.accounts;
+        verify_payout(&a.bettor_key, &m.key(), &a.ticket.commitment, &a.destination.key(), &sig)?;
 
         let share = if m.share == 0 { m.pot / m.winners as u64 } else { m.share };
         let id = m.market_id.to_le_bytes();
         let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
-        let a = &ctx.accounts;
-        move_tokens(&a.token_program, &a.pot, &a.mint, &a.payout_token.to_account_info(), &a.market, seeds, share)?;
+        move_tokens(&a.token_program, &a.pot, &a.mint, &a.destination.to_account_info(), &a.market, seeds, share)?;
 
         ctx.accounts.ticket.state = TICKET_CLAIMED;
         let m = &mut ctx.accounts.market;
@@ -225,46 +235,47 @@ pub mod vineland_market {
     }
 
     /// The resolver stayed silent past its deadline: the market is void and each
-    /// sealed ticket gets its ticket amount back at its own payout address.
-    pub fn refund(ctx: Context<Refund>, side: u8, salt: [u8; 32], payout: Pubkey) -> Result<()> {
+    /// sealed ticket gets its ticket amount back, to the destination its key signs.
+    pub fn refund(ctx: Context<Refund>, side: u8, salt: [u8; 32], key_hash: [u8; 32], sig: Vec<u8>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &ctx.accounts.market;
         require!(m.phase == PHASE_OPEN, MarketError::AlreadyResolved);
         require!(now > m.resolve_deadline_ts, MarketError::DeadlineNotPassed);
         require!(ctx.accounts.ticket.state == TICKET_SEALED, MarketError::TicketNotSealed);
-        require!(commitment_of(&m.key(), side, &salt, &payout) == ctx.accounts.ticket.commitment, MarketError::CommitmentMismatch);
-        require_keys_eq!(ctx.accounts.payout_token.owner, payout, MarketError::WrongPayoutAccount);
+        let a = &ctx.accounts;
+        require!(commitment_of(&m.key(), side, &salt, &key_hash) == a.ticket.commitment, MarketError::CommitmentMismatch);
+        verify_payout(&a.bettor_key, &m.key(), &a.ticket.commitment, &a.destination.key(), &sig)?;
 
         let amount = m.ticket_amount;
         let id = m.market_id.to_le_bytes();
         let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
-        let a = &ctx.accounts;
-        move_tokens(&a.token_program, &a.pot, &a.mint, &a.payout_token.to_account_info(), &a.market, seeds, amount)?;
+        move_tokens(&a.token_program, &a.pot, &a.mint, &a.destination.to_account_info(), &a.market, seeds, amount)?;
 
         let t = &mut ctx.accounts.ticket;
         t.state = TICKET_REFUNDED;
-        t.payout = payout;
+        t.key_hash = key_hash;
         let m = &mut ctx.accounts.market;
         m.pot = m.pot.checked_sub(amount).ok_or(MarketError::BadConfig)?;
         Ok(())
     }
 
     /// A ticket whose payment landed but never sealed (it arrived after the
-    /// resolution, or the market went void): the escrow goes back to `payout`.
-    pub fn refund_unsealed(ctx: Context<RefundUnsealed>, side: u8, salt: [u8; 32], payout: Pubkey) -> Result<()> {
+    /// resolution, or the market went void): the escrow goes to the destination
+    /// the bettor's key signs.
+    pub fn refund_unsealed(ctx: Context<RefundUnsealed>, side: u8, salt: [u8; 32], key_hash: [u8; 32], sig: Vec<u8>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &ctx.accounts.market;
         require!(m.phase != PHASE_OPEN || now > m.resolve_deadline_ts, MarketError::DeadlineNotPassed);
         require!(ctx.accounts.ticket.state == TICKET_PENDING, MarketError::TicketNotPending);
-        require!(commitment_of(&m.key(), side, &salt, &payout) == ctx.accounts.ticket.commitment, MarketError::CommitmentMismatch);
-        require_keys_eq!(ctx.accounts.payout_token.owner, payout, MarketError::WrongPayoutAccount);
+        let a = &ctx.accounts;
+        require!(commitment_of(&m.key(), side, &salt, &key_hash) == a.ticket.commitment, MarketError::CommitmentMismatch);
+        verify_payout(&a.bettor_key, &m.key(), &a.ticket.commitment, &a.destination.key(), &sig)?;
 
         let id = m.market_id.to_le_bytes();
         let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
-        let a = &ctx.accounts;
         let held = a.escrow.amount;
         if held > 0 {
-            move_tokens(&a.token_program, &a.escrow, &a.mint, &a.payout_token.to_account_info(), &a.market, seeds, held)?;
+            move_tokens(&a.token_program, &a.escrow, &a.mint, &a.destination.to_account_info(), &a.market, seeds, held)?;
         }
         token::close_account(CpiContext::new_with_signer(
             a.token_program.key(),
@@ -277,7 +288,7 @@ pub mod vineland_market {
         ))?;
         let t = &mut ctx.accounts.ticket;
         t.state = TICKET_REFUNDED;
-        t.payout = payout;
+        t.key_hash = key_hash;
         Ok(())
     }
 
@@ -337,11 +348,40 @@ pub mod vineland_market {
         m.resolved_ts = now;
         Ok(())
     }
+
+    /// Puts a bettor's FN-DSA-512 key on chain at `[b"bettor", sha256(vk)]`, in
+    /// one transaction. Anyone may pay for it: the address is the key's hash, so
+    /// the content cannot be swapped, and a key that does not decode is refused.
+    pub fn register_bettor_key(ctx: Context<RegisterBettorKey>, key_hash: [u8; 32], vk: Vec<u8>) -> Result<()> {
+        require!(vk.len() == VK_LEN, MarketError::BadBettorKey);
+        require!(solana_sha256_hasher::hash(&vk).to_bytes() == key_hash, MarketError::BadBettorKey);
+        require!(VerifyingKey512::decode(&vk).is_some(), MarketError::BadBettorKey);
+        let k = &mut ctx.accounts.bettor_key;
+        k.key_hash = key_hash;
+        k.vk.copy_from_slice(&vk);
+        k.bump = ctx.bumps.bettor_key;
+        Ok(())
+    }
 }
 
-/// C = sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)
-pub fn commitment_of(market: &Pubkey, side: u8, salt: &[u8; 32], payout: &Pubkey) -> [u8; 32] {
-    solana_sha256_hasher::hashv(&[TICKET_DOMAIN, market.as_ref(), &[side], salt, payout.as_ref()]).to_bytes()
+/// C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ key_hash)
+pub fn commitment_of(market: &Pubkey, side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> [u8; 32] {
+    solana_sha256_hasher::hashv(&[TICKET_DOMAIN, market.as_ref(), &[side], salt, key_hash]).to_bytes()
+}
+
+/// sha256("vsm-payout-v2" ‖ market ‖ C ‖ destination)
+pub fn payout_digest(market: &Pubkey, commitment: &[u8; 32], destination: &Pubkey) -> [u8; 32] {
+    solana_sha256_hasher::hashv(&[PAYOUT_DOMAIN, market.as_ref(), commitment, destination.as_ref()]).to_bytes()
+}
+
+/// The ticket's money moves only to a destination its bettor's Falcon key signed.
+/// The key account's address is derived from the ticket's key hash (account
+/// constraint), so a signature by any other key fails here.
+fn verify_payout(key: &BettorKey, market: &Pubkey, commitment: &[u8; 32], destination: &Pubkey, sig: &[u8]) -> Result<()> {
+    let vk = VerifyingKey512::decode(&key.vk).ok_or(MarketError::BadBettorKey)?;
+    let digest = payout_digest(market, commitment, destination);
+    require!(vk.verify(sig, &DOMAIN_NONE, &HASH_ID_RAW, &digest), MarketError::BadSignature);
+    Ok(())
 }
 
 fn reveal_end(m: &Market) -> i64 {
@@ -522,13 +562,13 @@ pub struct Claim<'info> {
     pub ticket: Account<'info, Ticket>,
     #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
     pub pot: Account<'info, TokenAccount>,
-    #[account(
-        mut,
-        constraint = payout_token.mint == market.mint && payout_token.owner == ticket.payout @ MarketError::WrongPayoutAccount
-    )]
-    pub payout_token: Account<'info, TokenAccount>,
+    /// Any token account of the market's mint: the bettor's signature names it.
+    #[account(mut, constraint = destination.mint == market.mint @ MarketError::WrongPayoutAccount)]
+    pub destination: Account<'info, TokenAccount>,
     #[account(address = market.mint)]
     pub mint: Account<'info, Mint>,
+    #[account(seeds = [b"bettor", ticket.key_hash.as_ref()], bump = bettor_key.bump)]
+    pub bettor_key: Box<Account<'info, BettorKey>>,
     pub token_program: Program<'info, Token>,
 }
 
@@ -546,6 +586,7 @@ pub struct Sweep<'info> {
 }
 
 #[derive(Accounts)]
+#[instruction(side: u8, salt: [u8; 32], key_hash: [u8; 32])]
 pub struct Refund<'info> {
     #[account(mut)]
     pub market: Account<'info, Market>,
@@ -553,25 +594,48 @@ pub struct Refund<'info> {
     pub ticket: Account<'info, Ticket>,
     #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
     pub pot: Account<'info, TokenAccount>,
-    #[account(mut, constraint = payout_token.mint == market.mint @ MarketError::WrongPayoutAccount)]
-    pub payout_token: Account<'info, TokenAccount>,
+    #[account(mut, constraint = destination.mint == market.mint @ MarketError::WrongPayoutAccount)]
+    pub destination: Account<'info, TokenAccount>,
     #[account(address = market.mint)]
     pub mint: Account<'info, Mint>,
+    /// `key_hash` is checked against the commitment in the instruction.
+    #[account(seeds = [b"bettor", key_hash.as_ref()], bump = bettor_key.bump)]
+    pub bettor_key: Box<Account<'info, BettorKey>>,
     pub token_program: Program<'info, Token>,
 }
 
 #[derive(Accounts)]
+#[instruction(side: u8, salt: [u8; 32], key_hash: [u8; 32])]
 pub struct RefundUnsealed<'info> {
     pub market: Account<'info, Market>,
     #[account(mut, seeds = [b"ticket", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.bump)]
     pub ticket: Account<'info, Ticket>,
     #[account(mut, seeds = [b"escrow", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.escrow_bump)]
     pub escrow: Account<'info, TokenAccount>,
-    #[account(mut, constraint = payout_token.mint == market.mint @ MarketError::WrongPayoutAccount)]
-    pub payout_token: Account<'info, TokenAccount>,
+    #[account(mut, constraint = destination.mint == market.mint @ MarketError::WrongPayoutAccount)]
+    pub destination: Account<'info, TokenAccount>,
     #[account(address = market.mint)]
     pub mint: Account<'info, Mint>,
+    /// `key_hash` is checked against the commitment in the instruction.
+    #[account(seeds = [b"bettor", key_hash.as_ref()], bump = bettor_key.bump)]
+    pub bettor_key: Box<Account<'info, BettorKey>>,
     #[account(mut)]
     pub payer: Signer<'info>,
     pub token_program: Program<'info, Token>,
+}
+
+#[derive(Accounts)]
+#[instruction(key_hash: [u8; 32])]
+pub struct RegisterBettorKey<'info> {
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + BettorKey::INIT_SPACE,
+        seeds = [b"bettor", key_hash.as_ref()],
+        bump
+    )]
+    pub bettor_key: Box<Account<'info, BettorKey>>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
 }

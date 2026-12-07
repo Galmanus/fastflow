@@ -52,13 +52,24 @@ pub struct Market {
 #[derive(InitSpace)]
 pub struct Ticket {
     pub market: Pubkey,
-    /// sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)
+    /// sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ key_hash)
     pub commitment: [u8; 32],
     pub state: u8,
-    /// Zero until a reveal or refund opens the commitment.
-    pub payout: Pubkey,
+    /// sha256 of the bettor's FN-DSA-512 key. Zero until a reveal or refund
+    /// opens the commitment; from then on only that key can move the money.
+    pub key_hash: [u8; 32],
     pub bump: u8,
     pub escrow_bump: u8,
+}
+
+/// A bettor's FN-DSA-512 verifying key, at `[b"bettor", sha256(vk)]`. Written
+/// in one transaction, only when the bettor is paid (so never before resolution).
+#[account]
+#[derive(InitSpace)]
+pub struct BettorKey {
+    pub key_hash: [u8; 32],
+    pub vk: [u8; VK_LEN],
+    pub bump: u8,
 }
 
 /// An FN-DSA-512 verifying key, written in chunks (it does not fit in one

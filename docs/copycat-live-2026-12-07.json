@@ -1,0 +1,69 @@
+{
+  "whale": "HtdUBRhCu7MqthVEDNgFZG21kASQHAECxkb9fXoHnjgx",
+  "control": {
+    "yes_pot": "BqC6EuD2wE9uAfSacCuWebGbjpeoZ86MLbtE3hFbjypD",
+    "no_pot": "8mcb5RAhoVB22RkwXGWjkwVHRFBtRZycJH8xPQ2kLhjE",
+    "whale_bets": [
+      {
+        "sig": "4UGPefE41oqQvbHtRpdoYv5wf2REent2CZsaEo9Gc1xPTXcdp3on9oHczUFUYyvHjmKjjpzzjKrz8RZjko2zkkEf",
+        "side": "YES",
+        "amount": 980300,
+        "seen_after_block_ms": 3909
+      }
+    ],
+    "copies": [
+      {
+        "whale_sig": "4UGPefE41oqQvbHtRpdoYv5wf2REent2CZsaEo9Gc1xPTXcdp3on9oHczUFUYyvHjmKjjpzzjKrz8RZjko2zkkEf",
+        "side": "YES",
+        "sig": "F6raa2UFpK757qGZW7n41PfJdPwex1iH8JbuspxBkEKQRRUTnnWpnM658jmPBu7hAqMDZdR7W9BiAWVFsJmWo1i",
+        "error": null,
+        "copy_ms": 3101
+      }
+    ],
+    "copied": 1,
+    "same_side": 1
+  },
+  "sealed": {
+    "market": "GLKCrriSCTd6qEA3tGWjLUQXMdvedMQGiLFNbxeCS2RW",
+    "whale_txs_touching_market": 0,
+    "tickets": [
+      {
+        "ticket": "CgGQobnjVNoxjhcV5viJPwYbwonZjsBd1aTCwkqsP8mc",
+        "checks": {
+          "commitment_opens_with_weak_salt": false,
+          "whale_signed": false,
+          "whale_in_accounts": false
+        },
+        "commitment": "ac72fd372251b6b1471c1411c95d193fe448deb102e2a498fcafd3b0cdce2c44",
+        "open_sig": "2M3taQZsjWGo2ouSW2Uzyx2iQogTcPm5AQNGFu2sVzAxR5qBHYiyD6q2P89cDwGiaPs1VZXTDERWeVaE8p2hV7GG",
+        "open_signer": "4LSH4PnED2gVc3FoG3FMKe4Epj4D59xSe1KdPbrg6dwM",
+        "seal_sig": "548X6ybUwfV6qGr7jKh4r6wy77aAadZ7BN2UFJgHo3TvXet3sfiAdHJqGbLmaXNjU7MqBZHL8KHJ47r7QmiKAXAT",
+        "seal_signer": "4LSH4PnED2gVc3FoG3FMKe4Epj4D59xSe1KdPbrg6dwM",
+        "pot_credit": [
+          {
+            "account": "ArVnLQpPPgq2cfntMF1DwvAAEQHim7WWDg2pWr8J27Ly",
+            "amount": 19700
+          },
+          {
+            "account": "C8mSZNecPWRmVBTuC58nMcwYR2hYPPdK2tShLoRvkYrV",
+            "amount": 980300
+          }
+        ]
+      },
+      {
+        "ticket": "9B17bCqaRMxbB2LpzHnRuMcncPTjVBm1dKFE1ZQM6ehU",
+        "checks": {
+          "commitment_opens_with_weak_salt": false,
+          "whale_signed": false,
+          "whale_in_accounts": false
+        },
+        "commitment": "ec7269d7330b0604151349342876e7a70329bcd811501c33f1079a2e7da9bfa3",
+        "open_sig": "3zKxLbMbj1oCQiQoKSvqLCFho4HiiG4aJYVoDf2SD9XmyVRWfdqNZivRt7a6bBXrTqZmZZyckSbP3kHhhsWtfYkt",
+        "open_signer": "4LSH4PnED2gVc3FoG3FMKe4Epj4D59xSe1KdPbrg6dwM"
+      }
+    ],
+    "side_signals_found": 0,
+    "decision": "abstain"
+  },
+  "ran_seconds": 2701
+}

@@ -22,7 +22,7 @@ use solana_sdk::{
     transaction::{Transaction, TransactionError},
 };
 
-const PROGRAM_ID: Pubkey = solana_sdk::pubkey!("6kwvkZuQFu1sfurAxku5xQhXPitm65PYKe3ZoTF54YGD");
+const PROGRAM_ID: Pubkey = solana_sdk::pubkey!("BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N");
 const VERIFIER_ID: Pubkey = solana_sdk::pubkey!("8vPHUTH27WXYNvNoaBTJGWWceNSVrNXHZSTYkaywkcYo");
 const POOL_ID: Pubkey = solana_sdk::pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VXi");
 const NOTE: u64 = 1_000_000;
@@ -57,6 +57,8 @@ const BAD_OUTCOME: u32 = 6021;
 const BAD_CONFIG: u32 = 6022;
 const PAST_DEADLINE: u32 = 6023;
 const UNCLAIMED_WINNERS: u32 = 6024;
+const BAD_BETTOR_KEY: u32 = 6025;
+const CONSTRAINT_SEEDS: u32 = 2006;
 
 pub fn disc(name: &str) -> [u8; 8] {
     let h = Sha256::digest(format!("global:{name}").as_bytes());
@@ -70,15 +72,30 @@ pub fn pda(seeds: &[&[u8]]) -> Pubkey {
     Pubkey::find_program_address(seeds, &PROGRAM_ID).0
 }
 
-/// C = sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)
-pub fn commitment(market: &Pubkey, side: u8, salt: &[u8; 32], payout: &Pubkey) -> [u8; 32] {
+/// C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ key_hash), key_hash = sha256(FN-DSA-512 vk)
+pub fn commitment(market: &Pubkey, side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(b"vsm-ticket-v1");
+    h.update(b"vsm-ticket-v2");
     h.update(market.as_ref());
     h.update([side]);
     h.update(salt);
-    h.update(payout.as_ref());
+    h.update(key_hash);
     h.finalize().into()
+}
+
+/// What the bettor's Falcon key signs to release a ticket's money:
+/// sha256("vsm-payout-v2" ‖ market ‖ C ‖ destination token account)
+pub fn payout_digest(market: &Pubkey, c: &[u8; 32], destination: &Pubkey) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"vsm-payout-v2");
+    h.update(market.as_ref());
+    h.update(c);
+    h.update(destination.as_ref());
+    h.finalize().into()
+}
+
+pub fn key_hash(vk: &[u8]) -> [u8; 32] {
+    Sha256::digest(vk).into()
 }
 
 pub struct MarketView {
@@ -147,12 +164,12 @@ pub struct TicketView {
     pub market: Pubkey,
     pub commitment: [u8; 32],
     pub state: u8,
-    pub payout: Pubkey,
+    pub key_hash: [u8; 32],
 }
 impl TicketView {
     fn parse(d: &[u8]) -> Self {
         assert_eq!(&d[..8], &acct_disc("Ticket"));
-        TicketView { market: pk(d, 8), commitment: d[40..72].try_into().unwrap(), state: d[72], payout: pk(d, 73) }
+        TicketView { market: pk(d, 8), commitment: d[40..72].try_into().unwrap(), state: d[72], key_hash: d[73..105].try_into().unwrap() }
     }
 }
 
@@ -382,11 +399,11 @@ fn create_market_bad_config() {
 fn open_ticket_while_open() {
     let mut ctx = setup();
     let m = create_market(&mut ctx, 3_600);
-    let c = commitment(&m, 1, &[3u8; 32], &Pubkey::new_unique());
+    let c = commitment(&m, 1, &[3u8; 32], &[9u8; 32]);
     let ix = ctx.open_ticket_ix(&m, &c);
     ctx.send(&[ix], &[]).expect("open_ticket");
     let t = ctx.ticket(&pda(&[b"ticket", m.as_ref(), &c]));
-    assert_eq!((t.market, t.commitment, t.state, t.payout), (m, c, 0, Pubkey::default()));
+    assert_eq!((t.market, t.commitment, t.state, t.key_hash), (m, c, 0, [0u8; 32]));
     let escrow = pda(&[b"escrow", m.as_ref(), &c]);
     let a = spl_token::state::Account::unpack(&ctx.svm.get_account(&escrow).unwrap().data).unwrap();
     assert_eq!((a.owner, a.mint, a.amount), (m, ctx.mint, 0));
@@ -397,7 +414,7 @@ fn open_ticket_after_close() {
     let mut ctx = setup();
     let m = create_market(&mut ctx, 3_600);
     warp(&mut ctx, T0 + 3_600);
-    let c = commitment(&m, 0, &[4u8; 32], &Pubkey::new_unique());
+    let c = commitment(&m, 0, &[4u8; 32], &[9u8; 32]);
     let ix = ctx.open_ticket_ix(&m, &c);
     expect_err(ctx.send(&[ix], &[]), AFTER_CLOSE);
 }
@@ -406,7 +423,7 @@ fn open_ticket_after_close() {
 fn open_ticket_twice() {
     let mut ctx = setup();
     let m = create_market(&mut ctx, 3_600);
-    let c = commitment(&m, 1, &[5u8; 32], &Pubkey::new_unique());
+    let c = commitment(&m, 1, &[5u8; 32], &[9u8; 32]);
     let ix = ctx.open_ticket_ix(&m, &c);
     ctx.send(&[ix.clone()], &[]).expect("first open");
     match ctx.send(&[ix], &[]) {
@@ -685,11 +702,14 @@ impl Ctx {
 
 /// An open ticket whose escrow got `amount` from a "Vineland withdrawal":
 /// a finalized verifier buffer bound to the escrow, and the pool's nullifier record.
+/// The bettor holds an FN-DSA-512 key; only its hash is inside C.
 pub struct Bet {
     pub c: [u8; 32],
     pub side: u8,
     pub salt: [u8; 32],
-    pub payout: Pubkey,
+    pub sk: Vec<u8>,
+    pub vk: Vec<u8>,
+    pub key_hash: [u8; 32],
     pub nullifier: [u8; 32],
     pub buffer: Pubkey,
     pub record: Pubkey,
@@ -697,8 +717,9 @@ pub struct Bet {
 
 pub fn paid_ticket(ctx: &mut Ctx, m: &Pubkey, side: u8, amount: u64) -> Bet {
     let salt: [u8; 32] = Pubkey::new_unique().to_bytes();
-    let payout = Pubkey::new_unique();
-    let c = commitment(m, side, &salt, &payout);
+    let (sk, vk) = falcon_keypair();
+    let key_hash = key_hash(&vk);
+    let c = commitment(m, side, &salt, &key_hash);
     let ix = ctx.open_ticket_ix(m, &c);
     ctx.send(&[ix], &[]).expect("open_ticket");
     let escrow = pda(&[b"escrow", m.as_ref(), &c]);
@@ -706,7 +727,7 @@ pub fn paid_ticket(ctx: &mut Ctx, m: &Pubkey, side: u8, amount: u64) -> Bet {
     let nullifier = Pubkey::new_unique().to_bytes();
     let buffer = write_buffer(ctx, &escrow, &nullifier, 1);
     let record = write_nullifier_record(ctx, &nullifier);
-    Bet { c, side, salt, payout, nullifier, buffer, record }
+    Bet { c, side, salt, sk, vk, key_hash, nullifier, buffer, record }
 }
 
 pub fn seal(ctx: &mut Ctx, m: &Pubkey, b: &Bet) -> Result<u64, TransactionError> {
@@ -850,17 +871,53 @@ const CLOSE: i64 = T0 + 3_600;
 const REVEAL_END: i64 = CLOSE + 3_600; // resolved at CLOSE, 1 h window
 const DEADLINE: i64 = CLOSE + 86_400;
 
+pub fn sign_payout(sk: &[u8], market: &Pubkey, c: &[u8; 32], destination: &Pubkey) -> Vec<u8> {
+    let mut k = SigningKeyStandard::decode(sk).expect("signing key");
+    let mut sig = vec![0u8; signature_size(k.get_logn())];
+    k.sign(&mut OsRng, &DOMAIN_NONE, &HASH_ID_RAW, &payout_digest(market, c, destination), &mut sig);
+    sig
+}
+
+fn vec_arg(v: &[u8]) -> Vec<u8> {
+    let mut a = (v.len() as u32).to_le_bytes().to_vec();
+    a.extend_from_slice(v);
+    a
+}
+
 impl Ctx {
-    fn preimage_args(side: u8, salt: &[u8; 32], payout: &Pubkey) -> Vec<u8> {
+    fn preimage_args(side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> Vec<u8> {
         let mut a = vec![side];
         a.extend_from_slice(salt);
-        a.extend_from_slice(payout.as_ref());
+        a.extend_from_slice(key_hash);
         a
     }
 
-    pub fn reveal_ix(&self, market: &Pubkey, ticket: &Pubkey, side: u8, salt: &[u8; 32], payout: &Pubkey) -> Instruction {
+    pub fn register_bettor_ix(&self, key_hash: &[u8; 32], vk: &[u8]) -> Instruction {
+        let mut data = disc("register_bettor_key").to_vec();
+        data.extend_from_slice(key_hash);
+        data.extend_from_slice(&vec_arg(vk));
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(pda(&[b"bettor", key_hash]), false),
+                AccountMeta::new(self.authority.pubkey(), true),
+                AccountMeta::new_readonly(system_program::ID, false),
+            ],
+            data,
+        }
+    }
+
+    /// The bettor's vk goes on chain (in one transaction) only when it is needed.
+    pub fn register_bettor(&mut self, b: &Bet) {
+        if self.svm.get_account(&pda(&[b"bettor", &b.key_hash])).is_none() {
+            let ix = self.register_bettor_ix(&b.key_hash, &b.vk);
+            self.send(&[ix], &[]).expect("register_bettor_key");
+        }
+    }
+
+    pub fn reveal_ix(&self, market: &Pubkey, ticket: &Pubkey, side: u8, salt: &[u8; 32], key_hash: &[u8; 32]) -> Instruction {
         let mut data = disc("reveal").to_vec();
-        data.extend_from_slice(&Self::preimage_args(side, salt, payout));
+        data.extend_from_slice(&Self::preimage_args(side, salt, key_hash));
         Instruction {
             program_id: PROGRAM_ID,
             accounts: vec![AccountMeta::new(*market, false), AccountMeta::new(*ticket, false)],
@@ -868,19 +925,26 @@ impl Ctx {
         }
     }
 
-    pub fn claim_ix(&self, market: &Pubkey, c: &[u8; 32], payout_token: &Pubkey) -> Instruction {
-        Instruction {
-            program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new(*market, false),
-                AccountMeta::new(pda(&[b"ticket", market.as_ref(), c]), false),
-                AccountMeta::new(pda(&[b"pot", market.as_ref()]), false),
-                AccountMeta::new(*payout_token, false),
-                AccountMeta::new_readonly(self.mint, false),
-                AccountMeta::new_readonly(spl_token::id(), false),
-            ],
-            data: disc("claim").to_vec(),
-        }
+    /// `key_hash` names the BettorKey account; the program checks it is the ticket's.
+    pub fn claim_ix(&self, market: &Pubkey, c: &[u8; 32], key_hash: &[u8; 32], destination: &Pubkey, sig: &[u8]) -> Vec<Instruction> {
+        let mut data = disc("claim").to_vec();
+        data.extend_from_slice(&vec_arg(sig));
+        vec![
+            ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
+            Instruction {
+                program_id: PROGRAM_ID,
+                accounts: vec![
+                    AccountMeta::new(*market, false),
+                    AccountMeta::new(pda(&[b"ticket", market.as_ref(), c]), false),
+                    AccountMeta::new(pda(&[b"pot", market.as_ref()]), false),
+                    AccountMeta::new(*destination, false),
+                    AccountMeta::new_readonly(self.mint, false),
+                    AccountMeta::new_readonly(pda(&[b"bettor", key_hash]), false),
+                    AccountMeta::new_readonly(spl_token::id(), false),
+                ],
+                data,
+            },
+        ]
     }
 
     pub fn sweep_ix(&self, market: &Pubkey) -> Instruction {
@@ -897,51 +961,83 @@ impl Ctx {
         }
     }
 
-    pub fn refund_ix(&self, market: &Pubkey, b: &Bet, payout_token: &Pubkey) -> Instruction {
+    pub fn refund_ix(&self, market: &Pubkey, b: &Bet, destination: &Pubkey, sig: &[u8]) -> Vec<Instruction> {
         let mut data = disc("refund").to_vec();
-        data.extend_from_slice(&Self::preimage_args(b.side, &b.salt, &b.payout));
-        Instruction {
-            program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new(*market, false),
-                AccountMeta::new(pda(&[b"ticket", market.as_ref(), &b.c]), false),
-                AccountMeta::new(pda(&[b"pot", market.as_ref()]), false),
-                AccountMeta::new(*payout_token, false),
-                AccountMeta::new_readonly(self.mint, false),
-                AccountMeta::new_readonly(spl_token::id(), false),
-            ],
-            data,
-        }
+        data.extend_from_slice(&Self::preimage_args(b.side, &b.salt, &b.key_hash));
+        data.extend_from_slice(&vec_arg(sig));
+        vec![
+            ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
+            Instruction {
+                program_id: PROGRAM_ID,
+                accounts: vec![
+                    AccountMeta::new(*market, false),
+                    AccountMeta::new(pda(&[b"ticket", market.as_ref(), &b.c]), false),
+                    AccountMeta::new(pda(&[b"pot", market.as_ref()]), false),
+                    AccountMeta::new(*destination, false),
+                    AccountMeta::new_readonly(self.mint, false),
+                    AccountMeta::new_readonly(pda(&[b"bettor", &b.key_hash]), false),
+                    AccountMeta::new_readonly(spl_token::id(), false),
+                ],
+                data,
+            },
+        ]
     }
 
-    pub fn refund_unsealed_ix(&self, market: &Pubkey, b: &Bet, payout_token: &Pubkey) -> Instruction {
+    pub fn refund_unsealed_ix(&self, market: &Pubkey, b: &Bet, destination: &Pubkey, sig: &[u8]) -> Vec<Instruction> {
         let mut data = disc("refund_unsealed").to_vec();
-        data.extend_from_slice(&Self::preimage_args(b.side, &b.salt, &b.payout));
-        Instruction {
-            program_id: PROGRAM_ID,
-            accounts: vec![
-                AccountMeta::new_readonly(*market, false),
-                AccountMeta::new(pda(&[b"ticket", market.as_ref(), &b.c]), false),
-                AccountMeta::new(pda(&[b"escrow", market.as_ref(), &b.c]), false),
-                AccountMeta::new(*payout_token, false),
-                AccountMeta::new_readonly(self.mint, false),
-                AccountMeta::new(self.authority.pubkey(), true),
-                AccountMeta::new_readonly(spl_token::id(), false),
-            ],
-            data,
-        }
+        data.extend_from_slice(&Self::preimage_args(b.side, &b.salt, &b.key_hash));
+        data.extend_from_slice(&vec_arg(sig));
+        vec![
+            ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
+            Instruction {
+                program_id: PROGRAM_ID,
+                accounts: vec![
+                    AccountMeta::new_readonly(*market, false),
+                    AccountMeta::new(pda(&[b"ticket", market.as_ref(), &b.c]), false),
+                    AccountMeta::new(pda(&[b"escrow", market.as_ref(), &b.c]), false),
+                    AccountMeta::new(*destination, false),
+                    AccountMeta::new_readonly(self.mint, false),
+                    AccountMeta::new_readonly(pda(&[b"bettor", &b.key_hash]), false),
+                    AccountMeta::new(self.authority.pubkey(), true),
+                    AccountMeta::new_readonly(spl_token::id(), false),
+                ],
+                data,
+            },
+        ]
     }
 
     pub fn reveal(&mut self, m: &Pubkey, b: &Bet) -> Result<u64, TransactionError> {
         let t = pda(&[b"ticket", m.as_ref(), &b.c]);
-        let ix = self.reveal_ix(m, &t, b.side, &b.salt, &b.payout);
+        let ix = self.reveal_ix(m, &t, b.side, &b.salt, &b.key_hash);
         self.send(&[ix], &[])
     }
 
+    /// The bettor registers its key, picks a fresh destination and signs it.
     pub fn claim(&mut self, m: &Pubkey, b: &Bet) -> (Result<u64, TransactionError>, Pubkey) {
-        let tok = self.token_account(&b.payout);
-        let ix = self.claim_ix(m, &b.c, &tok);
-        (self.send(&[ix], &[]), tok)
+        self.register_bettor(b);
+        let tok = self.token_account(&Pubkey::new_unique());
+        let ixs = self.claim_ix(m, &b.c, &b.key_hash, &tok, &sign_payout(&b.sk, m, &b.c, &tok));
+        (self.send(&ixs, &[]), tok)
+    }
+
+    pub fn refund(&mut self, m: &Pubkey, b: &Bet) -> (Result<u64, TransactionError>, Pubkey) {
+        self.register_bettor(b);
+        let tok = self.token_account(&Pubkey::new_unique());
+        let ixs = self.refund_ix(m, b, &tok, &sign_payout(&b.sk, m, &b.c, &tok));
+        (self.send(&ixs, &[]), tok)
+    }
+
+    pub fn refund_unsealed(&mut self, m: &Pubkey, b: &Bet) -> (Result<u64, TransactionError>, Pubkey) {
+        self.register_bettor(b);
+        let tok = self.token_account(&Pubkey::new_unique());
+        let ixs = self.refund_unsealed_ix(m, b, &tok, &sign_payout(&b.sk, m, &b.c, &tok));
+        (self.send(&ixs, &[]), tok)
+    }
+
+    /// Bytes on the wire, signed by one fee payer: what a validator sees.
+    pub fn wire_len(&self, ixs: &[Instruction]) -> usize {
+        let tx = Transaction::new_signed_with_payer(ixs, Some(&self.authority.pubkey()), &[&self.authority], self.svm.latest_blockhash());
+        bincode::serialize(&tx).unwrap().len()
     }
 }
 
@@ -972,7 +1068,7 @@ fn reveal_winner() {
     resolve_now(&mut ctx, &m, &sk, &r, 1);
     ctx.reveal(&m, &bets[0]).expect("reveal");
     let t = ctx.ticket(&pda(&[b"ticket", m.as_ref(), &bets[0].c]));
-    assert_eq!((t.state, t.payout), (2, bets[0].payout));
+    assert_eq!((t.state, t.key_hash), (2, bets[0].key_hash));
     assert_eq!(ctx.market(&m).winners, 1);
 }
 
@@ -983,18 +1079,18 @@ fn reveal_wrong_salt() {
     resolve_now(&mut ctx, &m, &sk, &r, 1);
     let b = &bets[0];
     let t = pda(&[b"ticket", m.as_ref(), &b.c]);
-    let ix = ctx.reveal_ix(&m, &t, b.side, &[0u8; 32], &b.payout);
+    let ix = ctx.reveal_ix(&m, &t, b.side, &[0u8; 32], &b.key_hash);
     expect_err(ctx.send(&[ix], &[]), COMMITMENT_MISMATCH);
 }
 
 #[test]
-fn reveal_with_other_payout_is_a_mismatch() {
+fn reveal_with_other_key_is_a_mismatch() {
     let mut ctx = setup();
     let (m, bets, sk, r) = sealed_market(&mut ctx, &[1]);
     resolve_now(&mut ctx, &m, &sk, &r, 1);
     let b = &bets[0];
     let t = pda(&[b"ticket", m.as_ref(), &b.c]);
-    let ix = ctx.reveal_ix(&m, &t, b.side, &b.salt, &Pubkey::new_unique());
+    let ix = ctx.reveal_ix(&m, &t, b.side, &b.salt, &[7u8; 32]);
     expect_err(ctx.send(&[ix], &[]), COMMITMENT_MISMATCH);
 }
 
@@ -1032,25 +1128,80 @@ fn reveal_after_window() {
     expect_err(ctx.reveal(&m, &bets[0]), REVEAL_WINDOW_CLOSED);
 }
 
+/// A stranger who copies the reveal gets nothing: the money only moves on a
+/// signature by the bettor's own Falcon key.
 #[test]
-fn reveal_copied_by_third_party_pays_original() {
+fn reveal_copied_by_third_party_cannot_redirect() {
     let mut ctx = setup();
     let (m, bets, sk, r) = sealed_market(&mut ctx, &[1]);
     resolve_now(&mut ctx, &m, &sk, &r, 1);
     let b = &bets[0];
-    // a stranger pays the fee and submits the same preimage
     let stranger = Keypair::new();
     ctx.svm.airdrop(&stranger.pubkey(), 1_000_000_000).unwrap();
     let t = pda(&[b"ticket", m.as_ref(), &b.c]);
-    let ix = ctx.reveal_ix(&m, &t, b.side, &b.salt, &b.payout);
+    let ix = ctx.reveal_ix(&m, &t, b.side, &b.salt, &b.key_hash);
     let tx = Transaction::new_signed_with_payer(&[ix], Some(&stranger.pubkey()), &[&stranger], ctx.svm.latest_blockhash());
     ctx.svm.send_transaction(tx).expect("stranger reveal");
-    assert_eq!(ctx.ticket(&t).payout, b.payout);
+    assert_eq!(ctx.ticket(&t).key_hash, b.key_hash);
     warp(&mut ctx, REVEAL_END);
-    // and the stranger's own token account cannot receive the claim
+    ctx.register_bettor(b);
+    // the stranger signs its own destination with its own Falcon key
+    let (their_sk, _) = falcon_keypair();
     let theirs = ctx.token_account(&stranger.pubkey());
-    let ix = ctx.claim_ix(&m, &b.c, &theirs);
-    expect_err(ctx.send(&[ix], &[]), WRONG_PAYOUT_ACCOUNT);
+    let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &theirs, &sign_payout(&their_sk, &m, &b.c, &theirs));
+    expect_err(ctx.send(&ixs, &[]), BAD_SIGNATURE);
+    assert_eq!(ctx.balance(&theirs), 0);
+}
+
+/// The copy bot's best move: take the bettor's claim signature from the
+/// mempool and resubmit it with its own destination. The signature covers the
+/// destination, so the program refuses it.
+#[test]
+fn claim_replayed_signature_to_other_destination() {
+    let mut ctx = setup();
+    let (m, bets, sk, r) = sealed_market(&mut ctx, &[1]);
+    resolve_now(&mut ctx, &m, &sk, &r, 1);
+    let b = &bets[0];
+    ctx.reveal(&m, b).unwrap();
+    warp(&mut ctx, REVEAL_END);
+    ctx.register_bettor(b);
+    let mine = ctx.token_account(&Pubkey::new_unique());
+    let sig = sign_payout(&b.sk, &m, &b.c, &mine);
+    let bots = ctx.token_account(&Pubkey::new_unique());
+    let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &bots, &sig);
+    expect_err(ctx.send(&ixs, &[]), BAD_SIGNATURE);
+    // the bettor's own transaction still lands
+    let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &mine, &sig);
+    ctx.send(&ixs, &[]).expect("bettor claim");
+    assert_eq!((ctx.balance(&mine), ctx.balance(&bots)), (TICKET, 0));
+}
+
+#[test]
+fn claim_with_bettor_key_of_other_ticket() {
+    let mut ctx = setup();
+    let (m, bets, sk, r) = sealed_market(&mut ctx, &[1, 1]);
+    resolve_now(&mut ctx, &m, &sk, &r, 1);
+    ctx.reveal(&m, &bets[0]).unwrap();
+    warp(&mut ctx, REVEAL_END);
+    // bettor 1 signs for ticket 0 and names its own (registered) key account
+    ctx.register_bettor(&bets[1]);
+    let tok = ctx.token_account(&Pubkey::new_unique());
+    let sig = sign_payout(&bets[1].sk, &m, &bets[0].c, &tok);
+    let ixs = ctx.claim_ix(&m, &bets[0].c, &bets[1].key_hash, &tok, &sig);
+    expect_err(ctx.send(&ixs, &[]), CONSTRAINT_SEEDS);
+}
+
+#[test]
+fn claim_without_registered_key() {
+    let mut ctx = setup();
+    let (m, bets, sk, r) = sealed_market(&mut ctx, &[1]);
+    resolve_now(&mut ctx, &m, &sk, &r, 1);
+    let b = &bets[0];
+    ctx.reveal(&m, b).unwrap();
+    warp(&mut ctx, REVEAL_END);
+    let tok = ctx.token_account(&Pubkey::new_unique());
+    let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &tok, &sign_payout(&b.sk, &m, &b.c, &tok));
+    expect_err(ctx.send(&ixs, &[]), ACCOUNT_NOT_INITIALIZED);
 }
 
 #[test]
@@ -1070,24 +1221,42 @@ fn claim_pays_share_once() {
     ctx.reveal(&m, &bets[0]).unwrap();
     warp(&mut ctx, REVEAL_END);
     let (res, tok) = ctx.claim(&m, &bets[0]);
-    res.expect("claim");
+    let cu = res.expect("claim");
+    println!("claim with FN-DSA-512 verification: {cu} CU");
+    assert!(cu < 1_400_000);
     assert_eq!(ctx.balance(&tok), 2 * TICKET);
-    let ix = ctx.claim_ix(&m, &bets[0].c, &tok);
-    expect_err(ctx.send(&[ix], &[]), NOT_REVEALED);
+    let b = &bets[0];
+    let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &tok, &sign_payout(&b.sk, &m, &b.c, &tok));
+    expect_err(ctx.send(&ixs, &[]), NOT_REVEALED);
     let v = ctx.market(&m);
     assert_eq!((v.share, v.claimed), (2 * TICKET, 1));
 }
 
 #[test]
-fn claim_to_wrong_token_account() {
+fn claim_to_token_account_of_other_mint() {
     let mut ctx = setup();
     let (m, bets, sk, r) = sealed_market(&mut ctx, &[1]);
     resolve_now(&mut ctx, &m, &sk, &r, 1);
-    ctx.reveal(&m, &bets[0]).unwrap();
+    let b = &bets[0];
+    ctx.reveal(&m, b).unwrap();
     warp(&mut ctx, REVEAL_END);
-    let other = ctx.token_account(&Pubkey::new_unique());
-    let ix = ctx.claim_ix(&m, &bets[0].c, &other);
-    expect_err(ctx.send(&[ix], &[]), WRONG_PAYOUT_ACCOUNT);
+    ctx.register_bettor(b);
+    // a second mint and a token account of it
+    let other = Keypair::new();
+    let acct = Keypair::new();
+    let a = ctx.authority.pubkey();
+    let mint_rent = ctx.svm.minimum_balance_for_rent_exemption(spl_token::state::Mint::LEN);
+    let acct_rent = ctx.svm.minimum_balance_for_rent_exemption(spl_token::state::Account::LEN);
+    let ixs = [
+        system_instruction::create_account(&a, &other.pubkey(), mint_rent, spl_token::state::Mint::LEN as u64, &spl_token::id()),
+        spl_token::instruction::initialize_mint2(&spl_token::id(), &other.pubkey(), &a, None, DECIMALS).unwrap(),
+        system_instruction::create_account(&a, &acct.pubkey(), acct_rent, spl_token::state::Account::LEN as u64, &spl_token::id()),
+        spl_token::instruction::initialize_account3(&spl_token::id(), &acct.pubkey(), &other.pubkey(), &a).unwrap(),
+    ];
+    ctx.send(&ixs, &[&other, &acct]).unwrap();
+    let dest = acct.pubkey();
+    let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &dest, &sign_payout(&b.sk, &m, &b.c, &dest));
+    expect_err(ctx.send(&ixs, &[]), WRONG_PAYOUT_ACCOUNT);
 }
 
 #[test]
@@ -1119,6 +1288,34 @@ fn three_winners_uneven_pot() {
 }
 
 #[test]
+fn register_bettor_key_stores_vk() {
+    let mut ctx = setup();
+    let (_sk, vk) = falcon_keypair();
+    let h = key_hash(&vk);
+    let ix = ctx.register_bettor_ix(&h, &vk);
+    ctx.send(&[ix], &[]).expect("register");
+    let d = ctx.svm.get_account(&pda(&[b"bettor", &h])).expect("bettor key").data;
+    assert_eq!(&d[..8], &acct_disc("BettorKey"));
+    assert_eq!((&d[8..40], &d[40..40 + VK_LEN]), (&h[..], &vk[..]));
+}
+
+#[test]
+fn register_bettor_key_hash_mismatch() {
+    let mut ctx = setup();
+    let (_sk, vk) = falcon_keypair();
+    let ix = ctx.register_bettor_ix(&[7u8; 32], &vk);
+    expect_err(ctx.send(&[ix], &[]), BAD_BETTOR_KEY);
+}
+
+#[test]
+fn register_bettor_key_not_falcon() {
+    let mut ctx = setup();
+    let vk = vec![0xffu8; VK_LEN];
+    let ix = ctx.register_bettor_ix(&key_hash(&vk), &vk);
+    expect_err(ctx.send(&[ix], &[]), BAD_BETTOR_KEY);
+}
+
+#[test]
 fn seal_after_resolve_then_refund_unsealed() {
     let mut ctx = setup();
     let (m, sk, r) = falcon_market(&mut ctx, 3_600);
@@ -1126,11 +1323,11 @@ fn seal_after_resolve_then_refund_unsealed() {
     let b = paid_ticket(&mut ctx, &m, 1, TICKET);
     resolve_now(&mut ctx, &m, &sk, &r, 1);
     expect_err(seal(&mut ctx, &m, &b), ALREADY_RESOLVED);
-    let tok = ctx.token_account(&b.payout);
-    let ix = ctx.refund_unsealed_ix(&m, &b, &tok);
-    ctx.send(&[ix], &[]).expect("refund_unsealed");
+    let (res, tok) = ctx.refund_unsealed(&m, &b);
+    res.expect("refund_unsealed");
     assert_eq!(ctx.balance(&tok), TICKET);
-    assert_eq!(ctx.ticket(&pda(&[b"ticket", m.as_ref(), &b.c])).state, 4);
+    let t = ctx.ticket(&pda(&[b"ticket", m.as_ref(), &b.c]));
+    assert_eq!((t.state, t.key_hash), (4, b.key_hash));
 }
 
 #[test]
@@ -1138,9 +1335,20 @@ fn refund_unsealed_while_open_refused() {
     let mut ctx = setup();
     let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
     let b = paid_ticket(&mut ctx, &m, 1, TICKET);
-    let tok = ctx.token_account(&b.payout);
-    let ix = ctx.refund_unsealed_ix(&m, &b, &tok);
-    expect_err(ctx.send(&[ix], &[]), DEADLINE_NOT_PASSED);
+    expect_err(ctx.refund_unsealed(&m, &b).0, DEADLINE_NOT_PASSED);
+}
+
+#[test]
+fn refund_unsealed_replayed_signature_to_other_destination() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    let b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    resolve_now(&mut ctx, &m, &sk, &r, 1);
+    ctx.register_bettor(&b);
+    let mine = ctx.token_account(&Pubkey::new_unique());
+    let bots = ctx.token_account(&Pubkey::new_unique());
+    let ixs = ctx.refund_unsealed_ix(&m, &b, &bots, &sign_payout(&b.sk, &m, &b.c, &mine));
+    expect_err(ctx.send(&ixs, &[]), BAD_SIGNATURE);
 }
 
 #[test]
@@ -1179,9 +1387,7 @@ fn refund_before_deadline() {
     let mut ctx = setup();
     let (m, bets, _sk, _r) = sealed_market(&mut ctx, &[1]);
     warp(&mut ctx, DEADLINE);
-    let tok = ctx.token_account(&bets[0].payout);
-    let ix = ctx.refund_ix(&m, &bets[0], &tok);
-    expect_err(ctx.send(&[ix], &[]), DEADLINE_NOT_PASSED);
+    expect_err(ctx.refund(&m, &bets[0]).0, DEADLINE_NOT_PASSED);
 }
 
 #[test]
@@ -1190,14 +1396,25 @@ fn refund_after_deadline_pays_ticket_amount() {
     let (m, bets, _sk, _r) = sealed_market(&mut ctx, &[1, 0]);
     warp(&mut ctx, DEADLINE + 1);
     for b in &bets {
-        let tok = ctx.token_account(&b.payout);
-        let ix = ctx.refund_ix(&m, b, &tok);
-        ctx.send(&[ix], &[]).expect("refund");
+        let (res, tok) = ctx.refund(&m, b);
+        res.expect("refund");
         assert_eq!(ctx.balance(&tok), TICKET);
-        let ix = ctx.refund_ix(&m, b, &tok);
-        expect_err(ctx.send(&[ix], &[]), TICKET_NOT_SEALED);
+        expect_err(ctx.refund(&m, b).0, TICKET_NOT_SEALED);
     }
     assert_eq!(ctx.balance(&pda(&[b"pot", m.as_ref()])), 0);
+}
+
+#[test]
+fn refund_replayed_signature_to_other_destination() {
+    let mut ctx = setup();
+    let (m, bets, _sk, _r) = sealed_market(&mut ctx, &[1]);
+    warp(&mut ctx, DEADLINE + 1);
+    let b = &bets[0];
+    ctx.register_bettor(b);
+    let mine = ctx.token_account(&Pubkey::new_unique());
+    let bots = ctx.token_account(&Pubkey::new_unique());
+    let ixs = ctx.refund_ix(&m, b, &bots, &sign_payout(&b.sk, &m, &b.c, &mine));
+    expect_err(ctx.send(&ixs, &[]), BAD_SIGNATURE);
 }
 
 #[test]
@@ -1206,16 +1423,36 @@ fn refund_of_resolved_market_refused() {
     let (m, bets, sk, r) = sealed_market(&mut ctx, &[1]);
     resolve_now(&mut ctx, &m, &sk, &r, 1);
     warp(&mut ctx, DEADLINE + 1);
-    let tok = ctx.token_account(&bets[0].payout);
-    let ix = ctx.refund_ix(&m, &bets[0], &tok);
-    expect_err(ctx.send(&[ix], &[]), ALREADY_RESOLVED);
+    expect_err(ctx.refund(&m, &bets[0]).0, ALREADY_RESOLVED);
+}
+
+/// The vk (897 B) and a signature (up to 666 B) never travel together, and each
+/// payout transaction fits the 1232-byte packet with a compute-budget instruction.
+#[test]
+fn falcon_transactions_fit_in_a_packet() {
+    let mut ctx = setup();
+    let (m, bets, _sk, _r) = sealed_market(&mut ctx, &[1]);
+    let b = &bets[0];
+    let dest = Pubkey::new_unique();
+    let sig = vec![0u8; signature_size(FN_DSA_LOGN_512)];
+    let sizes = [
+        ("register_bettor_key", ctx.wire_len(&[ctx.register_bettor_ix(&b.key_hash, &b.vk)])),
+        ("claim", ctx.wire_len(&ctx.claim_ix(&m, &b.c, &b.key_hash, &dest, &sig))),
+        ("refund", ctx.wire_len(&ctx.refund_ix(&m, b, &dest, &sig))),
+        ("refund_unsealed", ctx.wire_len(&ctx.refund_unsealed_ix(&m, b, &dest, &sig))),
+    ];
+    for (name, len) in sizes {
+        println!("{name}: {len} bytes");
+        assert!(len <= 1232, "{name} is {len} bytes");
+    }
 }
 
 #[test]
 fn vectors_match_client() {
     let m = Pubkey::new_from_array([1; 32]);
-    let p = Pubkey::new_from_array([3; 32]);
     let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-    assert_eq!(hex(commitment(&m, 1, &[2; 32], &p)), "5b77425d652629c8462f9d168a0b3b1e7cf8405a93730c289a709827e145cee3");
+    // computed independently with Python hashlib (07/12)
+    assert_eq!(hex(commitment(&m, 1, &[2; 32], &[3; 32])), "479c7bc6c5757048d5c88f0445d8ae370d430ca0cc5a96b41cf1fc3597bb3354");
+    assert_eq!(hex(payout_digest(&m, &[5; 32], &Pubkey::new_from_array([4; 32]))), "0125fe7dac80c1ebb993b0ab967b38f43e07ccd8caa5bcc6ed3ebf787dcfbbc8");
     assert_eq!(hex(resolve_digest(&m, 1)), "835a4dda2280067cee0273fb13120d5909b1198a3c6707cd960c9af5e3206025");
 }
