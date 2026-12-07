@@ -10,7 +10,7 @@
 //! losers never reveal.
 
 use anchor_lang::prelude::*;
-use anchor_spl::token::{Mint, Token, TokenAccount};
+use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount, TransferChecked};
 use fn_dsa_vrfy::{VerifyingKey, VerifyingKey512, DOMAIN_NONE, HASH_ID_RAW};
 
 pub mod error;
@@ -28,6 +28,20 @@ pub const POOL_ID: Pubkey = pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VX
 const POOL_MINT: usize = 8 + 32;
 const POOL_NOTE: usize = 8 + 32 * 3;
 const POOL_FEE_BPS: usize = POOL_NOTE + 8;
+
+/// The riverrun M31 verifier program (unchanged, devnet).
+pub const VERIFIER_ID: Pubkey = pubkey!("8vPHUTH27WXYNvNoaBTJGWWceNSVrNXHZSTYkaywkcYo");
+
+// Verifier buffer layout, the same constants the pool reads
+// (programs/vineland-pool/src/lib.rs:78-91, riverrun-m31-verifier staged.rs at ce5e8c7).
+const B_FINALIZED: usize = 40;
+const B_NULLIFIER: usize = 73;
+const B_RECIPIENT: usize = 153;
+const B_VERSION: usize = 185;
+const B_KIND: usize = 186;
+const B_PROOFS: usize = 2432;
+const FINAL_SETTLEABLE: u8 = 1;
+const KIND_CROWD_BOUND: u8 = 0x83;
 
 pub const RESOLVE_DOMAIN: &[u8] = b"vsm-resolve-v1";
 pub const OUTCOME_NO: u8 = 0;
@@ -83,6 +97,67 @@ pub mod vineland_market {
         t.payout = Pubkey::default();
         t.bump = ctx.bumps.ticket;
         t.escrow_bump = ctx.bumps.escrow;
+        Ok(())
+    }
+
+    /// Moves a Vineland withdrawal into the pot. The money must have come
+    /// through Vineland: the verifier's finalized buffer is bound to this
+    /// escrow and to `nullifier`, and the pool has recorded that nullifier as
+    /// spent (it only does so in a withdraw or exit that consumed a note).
+    /// Tokens sent to the escrow any other way can never seal a ticket.
+    pub fn seal_ticket(ctx: Context<SealTicket>, nullifier: [u8; 32]) -> Result<()> {
+        require!(ctx.accounts.market.phase == PHASE_OPEN, MarketError::AlreadyResolved);
+        require!(ctx.accounts.ticket.state == TICKET_PENDING, MarketError::TicketNotPending);
+        {
+            let buf = ctx.accounts.proof.try_borrow_data()?;
+            require!(
+                buf.len() >= B_PROOFS
+                    && buf[B_VERSION] == 1
+                    && buf[B_FINALIZED] == FINAL_SETTLEABLE
+                    && buf[B_KIND] == KIND_CROWD_BOUND,
+                MarketError::ProofNotVerified
+            );
+            require!(buf[B_RECIPIENT..B_RECIPIENT + 32] == ctx.accounts.escrow.key().to_bytes(), MarketError::ProofMismatch);
+            require!(buf[B_NULLIFIER..B_NULLIFIER + 32] == nullifier, MarketError::ProofMismatch);
+        }
+        {
+            let record = &ctx.accounts.nullifier_record;
+            let (expected, _) =
+                Pubkey::find_program_address(&[b"nullifier", ctx.accounts.market.pool.as_ref(), &nullifier], &POOL_ID);
+            let disc = solana_sha256_hasher::hash(b"account:NullifierRecord");
+            let d = record.try_borrow_data()?;
+            require!(
+                record.key() == expected && *record.owner == POOL_ID && d.len() >= 9 && d[..8] == disc.to_bytes()[..8],
+                MarketError::NoNullifierRecord
+            );
+        }
+
+        let amount = ctx.accounts.market.ticket_amount;
+        let held = ctx.accounts.escrow.amount;
+        require!(held >= amount, MarketError::Underfunded);
+
+        let m = &ctx.accounts.market;
+        let id = m.market_id.to_le_bytes();
+        let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
+        let a = &ctx.accounts;
+        move_tokens(&a.token_program, &a.escrow, &a.mint, &a.pot.to_account_info(), &a.market, seeds, amount)?;
+        if held > amount {
+            move_tokens(&a.token_program, &a.escrow, &a.mint, &a.treasury.to_account_info(), &a.market, seeds, held - amount)?;
+        }
+        token::close_account(CpiContext::new_with_signer(
+            a.token_program.key(),
+            CloseAccount {
+                account: a.escrow.to_account_info(),
+                destination: a.payer.to_account_info(),
+                authority: a.market.to_account_info(),
+            },
+            &[seeds],
+        ))?;
+
+        let m = &mut ctx.accounts.market;
+        m.pot = m.pot.checked_add(amount).ok_or(MarketError::BadConfig)?;
+        m.sealed_count = m.sealed_count.checked_add(1).ok_or(MarketError::BadConfig)?;
+        ctx.accounts.ticket.state = TICKET_SEALED;
         Ok(())
     }
 
@@ -142,6 +217,32 @@ pub mod vineland_market {
         m.resolved_ts = now;
         Ok(())
     }
+}
+
+/// Transfers `amount` out of a token account whose authority is the market PDA.
+fn move_tokens<'info>(
+    token_program: &Program<'info, Token>,
+    from: &Account<'info, TokenAccount>,
+    mint: &Account<'info, Mint>,
+    to: &AccountInfo<'info>,
+    market: &Account<'info, Market>,
+    seeds: &[&[u8]],
+    amount: u64,
+) -> Result<()> {
+    token::transfer_checked(
+        CpiContext::new_with_signer(
+            token_program.key(),
+            TransferChecked {
+                from: from.to_account_info(),
+                mint: mint.to_account_info(),
+                to: to.clone(),
+                authority: market.to_account_info(),
+            },
+            &[seeds],
+        ),
+        amount,
+        mint.decimals,
+    )
 }
 
 /// Reads (mint, note net of fee) from a Vineland pool account, after checking
@@ -250,4 +351,28 @@ pub struct Resolve<'info> {
     pub market: Account<'info, Market>,
     #[account(address = market.resolver @ MarketError::WrongResolver)]
     pub resolver: Box<Account<'info, ResolverKey>>,
+}
+
+#[derive(Accounts)]
+pub struct SealTicket<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(mut, seeds = [b"ticket", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.bump)]
+    pub ticket: Account<'info, Ticket>,
+    #[account(mut, seeds = [b"escrow", market.key().as_ref(), ticket.commitment.as_ref()], bump = ticket.escrow_bump)]
+    pub escrow: Account<'info, TokenAccount>,
+    #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
+    pub pot: Account<'info, TokenAccount>,
+    /// CHECK: a riverrun verifier buffer; only that program writes it, every field read is checked in `seal_ticket`.
+    #[account(owner = VERIFIER_ID @ MarketError::ProofNotVerified)]
+    pub proof: UncheckedAccount<'info>,
+    /// CHECK: the pool's spent-nullifier record; address, owner and discriminator checked in `seal_ticket`.
+    pub nullifier_record: UncheckedAccount<'info>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
+    #[account(mut, address = market.treasury)]
+    pub treasury: Account<'info, TokenAccount>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub token_program: Program<'info, Token>,
 }

@@ -23,6 +23,7 @@ use solana_sdk::{
 };
 
 const PROGRAM_ID: Pubkey = solana_sdk::pubkey!("6kwvkZuQFu1sfurAxku5xQhXPitm65PYKe3ZoTF54YGD");
+const VERIFIER_ID: Pubkey = solana_sdk::pubkey!("8vPHUTH27WXYNvNoaBTJGWWceNSVrNXHZSTYkaywkcYo");
 const POOL_ID: Pubkey = solana_sdk::pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VXi");
 const NOTE: u64 = 1_000_000;
 const FEE_BPS: u16 = 197;
@@ -39,6 +40,10 @@ const ALREADY_RESOLVED: u32 = 6002;
 const BAD_SIGNATURE: u32 = 6004;
 const KEY_LOCKED: u32 = 6006;
 const WRONG_RESOLVER: u32 = 6007;
+const PROOF_NOT_VERIFIED: u32 = 6008;
+const PROOF_MISMATCH: u32 = 6009;
+const NO_NULLIFIER_RECORD: u32 = 6010;
+const UNDERFUNDED: u32 = 6011;
 const BAD_OUTCOME: u32 = 6021;
 const BAD_CONFIG: u32 = 6022;
 const PAST_DEADLINE: u32 = 6023;
@@ -593,4 +598,236 @@ fn lock_refuses_malformed_key() {
     // nothing written: an all-zero key does not decode
     let lock = ctx.resolver_ix("lock_resolver_key", &o, &[]);
     expect_err(ctx.send(&[lock], &[&oracle]), BAD_SIGNATURE);
+}
+
+// ---------------------------------------------------------------- Task 3
+
+// Verifier buffer layout (riverrun-m31-verifier/src/staged.rs at ce5e8c7;
+// the same constants as programs/vineland-pool/src/lib.rs:78-91).
+const B_FINALIZED: usize = 40;
+const B_NULLIFIER: usize = 73;
+const B_RECIPIENT: usize = 153;
+const B_VERSION: usize = 185;
+const B_KIND: usize = 186;
+const B_PROOFS: usize = 2432;
+const ACCOUNT_NOT_INITIALIZED: u32 = 3012;
+
+/// A verifier buffer, owned by `owner` (the verifier for a real one).
+pub fn write_buffer_owned(ctx: &mut Ctx, owner: Pubkey, recipient: &Pubkey, nullifier: &[u8; 32], finalized: u8) -> Pubkey {
+    let key = Pubkey::new_unique();
+    let mut d = vec![0u8; B_PROOFS + 64];
+    d[B_FINALIZED] = finalized;
+    d[B_NULLIFIER..B_NULLIFIER + 32].copy_from_slice(nullifier);
+    d[B_RECIPIENT..B_RECIPIENT + 32].copy_from_slice(recipient.as_ref());
+    d[B_VERSION] = 1;
+    d[B_KIND] = 0x83;
+    let lamports = ctx.svm.minimum_balance_for_rent_exemption(d.len());
+    ctx.svm.set_account(key, Account { lamports, data: d, owner, executable: false, rent_epoch: 0 }).unwrap();
+    key
+}
+pub fn write_buffer(ctx: &mut Ctx, recipient: &Pubkey, nullifier: &[u8; 32], finalized: u8) -> Pubkey {
+    write_buffer_owned(ctx, VERIFIER_ID, recipient, nullifier, finalized)
+}
+
+pub fn nullifier_record_address(pool: &Pubkey, nullifier: &[u8; 32]) -> Pubkey {
+    Pubkey::find_program_address(&[b"nullifier", pool.as_ref(), nullifier], &POOL_ID).0
+}
+
+/// The pool's spent-nullifier record (`NullifierRecord { bump }`, 9 bytes).
+pub fn write_nullifier_record(ctx: &mut Ctx, nullifier: &[u8; 32]) -> Pubkey {
+    let (key, bump) = Pubkey::find_program_address(&[b"nullifier", ctx.pool.as_ref(), nullifier], &POOL_ID);
+    let mut d = acct_disc("NullifierRecord").to_vec();
+    d.push(bump);
+    let lamports = ctx.svm.minimum_balance_for_rent_exemption(d.len());
+    ctx.svm.set_account(key, Account { lamports, data: d, owner: POOL_ID, executable: false, rent_epoch: 0 }).unwrap();
+    key
+}
+
+impl Ctx {
+    pub fn fund(&mut self, token: &Pubkey, amount: u64) {
+        let ix = spl_token::instruction::mint_to(&spl_token::id(), &self.mint, token, &self.authority.pubkey(), &[], amount).unwrap();
+        self.send(&[ix], &[]).unwrap();
+    }
+
+    pub fn seal_ix(&self, market: &Pubkey, c: &[u8; 32], buffer: &Pubkey, record: &Pubkey, nullifier: &[u8; 32]) -> Instruction {
+        let mut data = disc("seal_ticket").to_vec();
+        data.extend_from_slice(nullifier);
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(*market, false),
+                AccountMeta::new(pda(&[b"ticket", market.as_ref(), c]), false),
+                AccountMeta::new(pda(&[b"escrow", market.as_ref(), c]), false),
+                AccountMeta::new(pda(&[b"pot", market.as_ref()]), false),
+                AccountMeta::new_readonly(*buffer, false),
+                AccountMeta::new_readonly(*record, false),
+                AccountMeta::new_readonly(self.mint, false),
+                AccountMeta::new(self.treasury, false),
+                AccountMeta::new(self.authority.pubkey(), true),
+                AccountMeta::new_readonly(spl_token::id(), false),
+            ],
+            data,
+        }
+    }
+}
+
+/// An open ticket whose escrow got `amount` from a "Vineland withdrawal":
+/// a finalized verifier buffer bound to the escrow, and the pool's nullifier record.
+pub struct Bet {
+    pub c: [u8; 32],
+    pub side: u8,
+    pub salt: [u8; 32],
+    pub payout: Pubkey,
+    pub nullifier: [u8; 32],
+    pub buffer: Pubkey,
+    pub record: Pubkey,
+}
+
+pub fn paid_ticket(ctx: &mut Ctx, m: &Pubkey, side: u8, amount: u64) -> Bet {
+    let salt: [u8; 32] = Pubkey::new_unique().to_bytes();
+    let payout = Pubkey::new_unique();
+    let c = commitment(m, side, &salt, &payout);
+    let ix = ctx.open_ticket_ix(m, &c);
+    ctx.send(&[ix], &[]).expect("open_ticket");
+    let escrow = pda(&[b"escrow", m.as_ref(), &c]);
+    ctx.fund(&escrow, amount);
+    let nullifier = Pubkey::new_unique().to_bytes();
+    let buffer = write_buffer(ctx, &escrow, &nullifier, 1);
+    let record = write_nullifier_record(ctx, &nullifier);
+    Bet { c, side, salt, payout, nullifier, buffer, record }
+}
+
+pub fn seal(ctx: &mut Ctx, m: &Pubkey, b: &Bet) -> Result<u64, TransactionError> {
+    let ix = ctx.seal_ix(m, &b.c, &b.buffer, &b.record, &b.nullifier);
+    ctx.send(&[ix], &[])
+}
+
+#[test]
+fn seal_with_proof_and_record() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    seal(&mut ctx, &m, &b).expect("seal");
+    let v = ctx.market(&m);
+    assert_eq!((v.pot, v.sealed_count), (TICKET, 1));
+    assert_eq!(ctx.balance(&pda(&[b"pot", m.as_ref()])), TICKET);
+    assert_eq!(ctx.ticket(&pda(&[b"ticket", m.as_ref(), &b.c])).state, 1);
+    assert!(ctx.svm.get_account(&pda(&[b"escrow", m.as_ref(), &b.c])).map_or(true, |a| a.lamports == 0), "escrow closed");
+}
+
+#[test]
+fn seal_excess_goes_to_treasury() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let before = ctx.balance(&ctx.treasury.clone());
+    let b = paid_ticket(&mut ctx, &m, 1, TICKET + 5);
+    seal(&mut ctx, &m, &b).expect("seal");
+    assert_eq!(ctx.market(&m).pot, TICKET);
+    assert_eq!(ctx.balance(&ctx.treasury.clone()) - before, 5);
+}
+
+#[test]
+fn seal_plain_transfer_no_buffer() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let mut b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    // same bytes, but not written by the verifier program
+    let escrow = pda(&[b"escrow", m.as_ref(), &b.c]);
+    b.buffer = write_buffer_owned(&mut ctx, Pubkey::new_unique(), &escrow, &b.nullifier, 1);
+    expect_err(seal(&mut ctx, &m, &b), PROOF_NOT_VERIFIED);
+}
+
+#[test]
+fn seal_buffer_not_finalized() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let mut b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    let escrow = pda(&[b"escrow", m.as_ref(), &b.c]);
+    b.buffer = write_buffer(&mut ctx, &escrow, &b.nullifier, 0);
+    expect_err(seal(&mut ctx, &m, &b), PROOF_NOT_VERIFIED);
+}
+
+#[test]
+fn seal_buffer_bound_to_other_escrow() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let mut b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    b.buffer = write_buffer(&mut ctx, &Pubkey::new_unique(), &b.nullifier, 1);
+    expect_err(seal(&mut ctx, &m, &b), PROOF_MISMATCH);
+}
+
+#[test]
+fn seal_buffer_nullifier_mismatch() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let mut b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    // the record and the argument name a nullifier the buffer does not carry
+    b.nullifier = Pubkey::new_unique().to_bytes();
+    b.record = write_nullifier_record(&mut ctx, &b.nullifier);
+    expect_err(seal(&mut ctx, &m, &b), PROOF_MISMATCH);
+}
+
+#[test]
+fn seal_without_nullifier_record() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let mut b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    // the right address, but the pool never spent this nullifier
+    let fresh = Pubkey::new_unique().to_bytes();
+    let escrow = pda(&[b"escrow", m.as_ref(), &b.c]);
+    b.buffer = write_buffer(&mut ctx, &escrow, &fresh, 1);
+    b.nullifier = fresh;
+    b.record = nullifier_record_address(&ctx.pool, &fresh);
+    expect_err(seal(&mut ctx, &m, &b), NO_NULLIFIER_RECORD);
+}
+
+#[test]
+fn seal_with_record_at_wrong_address() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let mut b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    // a real record of another nullifier cannot stand in
+    let other = Pubkey::new_unique().to_bytes();
+    b.record = write_nullifier_record(&mut ctx, &other);
+    expect_err(seal(&mut ctx, &m, &b), NO_NULLIFIER_RECORD);
+}
+
+#[test]
+fn seal_underfunded() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let b = paid_ticket(&mut ctx, &m, 1, TICKET - 1);
+    expect_err(seal(&mut ctx, &m, &b), UNDERFUNDED);
+}
+
+#[test]
+fn seal_twice() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    seal(&mut ctx, &m, &b).expect("first seal");
+    // the escrow was closed by the first seal: the second fails on it
+    expect_err(seal(&mut ctx, &m, &b), ACCOUNT_NOT_INITIALIZED);
+    assert_eq!(ctx.market(&m).sealed_count, 1);
+}
+
+#[test]
+fn seal_after_close_for_ticket_opened_while_open() {
+    let mut ctx = setup();
+    let m = create_market(&mut ctx, 3_600);
+    let b = paid_ticket(&mut ctx, &m, 0, TICKET);
+    warp(&mut ctx, T0 + 3_600 + 600);
+    seal(&mut ctx, &m, &b).expect("late seal of an in-flight payment");
+    assert_eq!(ctx.market(&m).sealed_count, 1);
+}
+
+#[test]
+fn seal_after_resolve() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    let b = paid_ticket(&mut ctx, &m, 1, TICKET);
+    warp(&mut ctx, T0 + 3_600);
+    let ixs = ctx.resolve_ix(&m, &r, 1, &sign_resolve(&sk, &m, 1));
+    ctx.send(&ixs, &[]).expect("resolve");
+    expect_err(seal(&mut ctx, &m, &b), ALREADY_RESOLVED);
 }
