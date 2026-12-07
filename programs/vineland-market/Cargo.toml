@@ -1,0 +1,32 @@
+[package]
+name = "vineland-market"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Vineland sealed forecast market: bettor and side stay sealed until a Falcon-signed resolution; bets are paid in through a STARK-verified Vineland withdrawal."
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "vineland_market"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-idl = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+custom-heap = []
+custom-panic = []
+anchor-debug = []
+no-log-ix-name = []
+
+[dependencies]
+anchor-lang = "=1.1.2"
+anchor-spl = { version = "=1.1.2", default-features = false, features = ["token", "token_2022"] }
+solana-sha256-hasher = "3"
+
+[dev-dependencies]
+litesvm = "0.6"
+solana-sdk = "2"
+spl-token = "7"
+sha2 = "0.10"

@@ -1,0 +1,160 @@
+//! Vineland sealed forecast market.
+//!
+//! Nobody, the operator included, can see who bet or which side until the
+//! market resolves. Amounts are public. A bet is a Vineland withdrawal whose
+//! proof-bound recipient is this market's escrow for the ticket commitment
+//! `C = sha256("vsm-ticket-v1" ‖ market ‖ side ‖ salt ‖ payout)`; the ticket only
+//! seals after the market checks the verifier's buffer and the pool's
+//! spent-nullifier record. The outcome is signed with FN-DSA-512 (Falcon) and
+//! verified here. Winners reveal (side, salt, payout) and claim to `payout`;
+//! losers never reveal.
+
+use anchor_lang::prelude::*;
+use anchor_spl::token::{Mint, Token, TokenAccount};
+
+pub mod error;
+pub mod state;
+
+use error::MarketError;
+use state::*;
+
+declare_id!("6kwvkZuQFu1sfurAxku5xQhXPitm65PYKe3ZoTF54YGD");
+
+/// The Vineland pool program (unchanged, devnet).
+pub const POOL_ID: Pubkey = pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VXi");
+
+// Vineland `Pool` account layout (programs/vineland-pool/src/lib.rs:429).
+const POOL_MINT: usize = 8 + 32;
+const POOL_NOTE: usize = 8 + 32 * 3;
+const POOL_FEE_BPS: usize = POOL_NOTE + 8;
+
+#[program]
+pub mod vineland_market {
+    use super::*;
+
+    pub fn create_market(
+        ctx: Context<CreateMarket>,
+        market_id: u64,
+        question_hash: [u8; 32],
+        close_ts: i64,
+        resolve_deadline_ts: i64,
+        reveal_window_secs: i64,
+    ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        require!(
+            close_ts > now && resolve_deadline_ts > close_ts && reveal_window_secs > 0,
+            MarketError::BadConfig
+        );
+        let (mint, ticket_amount) = read_pool(&ctx.accounts.pool)?;
+        require_keys_eq!(mint, ctx.accounts.mint.key(), MarketError::BadConfig);
+
+        let m = &mut ctx.accounts.market;
+        m.authority = ctx.accounts.authority.key();
+        m.pool = ctx.accounts.pool.key();
+        m.mint = mint;
+        m.treasury = ctx.accounts.treasury.key();
+        m.resolver = ctx.accounts.resolver.key();
+        m.market_id = market_id;
+        m.question_hash = question_hash;
+        m.close_ts = close_ts;
+        m.resolve_deadline_ts = resolve_deadline_ts;
+        m.reveal_window_secs = reveal_window_secs;
+        m.ticket_amount = ticket_amount;
+        m.phase = PHASE_OPEN;
+        m.bump = ctx.bumps.market;
+        m.pot_bump = ctx.bumps.pot;
+        Ok(())
+    }
+
+    /// Anyone (the relayer) opens the escrow a Vineland withdrawal will be bound to.
+    pub fn open_ticket(ctx: Context<OpenTicket>, commitment: [u8; 32]) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase == PHASE_OPEN && now < m.close_ts, MarketError::AfterClose);
+        let t = &mut ctx.accounts.ticket;
+        t.market = m.key();
+        t.commitment = commitment;
+        t.state = TICKET_PENDING;
+        t.payout = Pubkey::default();
+        t.bump = ctx.bumps.ticket;
+        t.escrow_bump = ctx.bumps.escrow;
+        Ok(())
+    }
+}
+
+/// Reads (mint, note net of fee) from a Vineland pool account, after checking
+/// it is one: owned by the pool program, with the `Pool` discriminator.
+fn read_pool(pool: &UncheckedAccount) -> Result<(Pubkey, u64)> {
+    let d = pool.try_borrow_data()?;
+    let disc = solana_sha256_hasher::hash(b"account:Pool");
+    require!(d.len() >= POOL_FEE_BPS + 2 && d[..8] == disc.to_bytes()[..8], MarketError::BadConfig);
+    let mint = Pubkey::new_from_array(d[POOL_MINT..POOL_MINT + 32].try_into().unwrap());
+    let note = u64::from_le_bytes(d[POOL_NOTE..POOL_NOTE + 8].try_into().unwrap());
+    let fee_bps = u16::from_le_bytes(d[POOL_FEE_BPS..POOL_FEE_BPS + 2].try_into().unwrap());
+    // the pool's own fee_of (lib.rs:345)
+    let fee = ((note as u128 * fee_bps as u128) / 10_000) as u64;
+    Ok((mint, note - fee))
+}
+
+#[derive(Accounts)]
+#[instruction(market_id: u64)]
+pub struct CreateMarket<'info> {
+    #[account(
+        init,
+        payer = authority,
+        space = 8 + Market::INIT_SPACE,
+        seeds = [b"market", authority.key().as_ref(), &market_id.to_le_bytes()],
+        bump
+    )]
+    pub market: Account<'info, Market>,
+    #[account(
+        init,
+        payer = authority,
+        seeds = [b"pot", market.key().as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = market,
+    )]
+    pub pot: Account<'info, TokenAccount>,
+    /// CHECK: a Vineland pool account; owner pinned here, layout checked in `read_pool`.
+    #[account(owner = POOL_ID @ MarketError::BadConfig)]
+    pub pool: UncheckedAccount<'info>,
+    pub mint: Account<'info, Mint>,
+    #[account(token::mint = mint)]
+    pub treasury: Account<'info, TokenAccount>,
+    #[account(constraint = resolver.locked @ MarketError::KeyNotLocked)]
+    pub resolver: Box<Account<'info, ResolverKey>>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(commitment: [u8; 32])]
+pub struct OpenTicket<'info> {
+    pub market: Account<'info, Market>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + Ticket::INIT_SPACE,
+        seeds = [b"ticket", market.key().as_ref(), commitment.as_ref()],
+        bump
+    )]
+    pub ticket: Account<'info, Ticket>,
+    #[account(
+        init,
+        payer = payer,
+        seeds = [b"escrow", market.key().as_ref(), commitment.as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = market,
+    )]
+    pub escrow: Account<'info, TokenAccount>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
