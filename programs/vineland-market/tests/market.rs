@@ -1210,3 +1210,12 @@ fn refund_of_resolved_market_refused() {
     let ix = ctx.refund_ix(&m, &bets[0], &tok);
     expect_err(ctx.send(&[ix], &[]), ALREADY_RESOLVED);
 }
+
+#[test]
+fn vectors_match_client() {
+    let m = Pubkey::new_from_array([1; 32]);
+    let p = Pubkey::new_from_array([3; 32]);
+    let hex = |b: [u8; 32]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    assert_eq!(hex(commitment(&m, 1, &[2; 32], &p)), "5b77425d652629c8462f9d168a0b3b1e7cf8405a93730c289a709827e145cee3");
+    assert_eq!(hex(resolve_digest(&m, 1)), "835a4dda2280067cee0273fb13120d5909b1198a3c6707cd960c9af5e3206025");
+}

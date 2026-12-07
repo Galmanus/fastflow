@@ -53,6 +53,7 @@ use solana_sdk::{
 };
 
 pub mod groth16;
+pub mod market;
 pub mod v2;
 
 pub const PROGRAM_ID: Pubkey = solana_sdk::pubkey!("AsQwEN7XiUPW2MGHEbEkh8UCKixwpSBfE1KKt5QVgYgx");

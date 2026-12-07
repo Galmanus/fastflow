@@ -42,6 +42,13 @@ reqwest = { version = "0.11", default-features = false, features = ["blocking", 
 # the syscall on `target_os = "solana"` and to ark-bn254 on the host, so the
 # same code benchmarks off chain and runs in the program.
 solana-bn254 = "=2.2.1"
+# The sealed market's resolver: FN-DSA-512 (Falcon), pre-FIPS 206
+# implementation. Same pinned version the market program verifies with
+# (fn-dsa-vrfy 0.4.0) and its tests sign with. rand_core/getrandom are
+# already in the lock (0.6.4 / 0.2.17).
+fn-dsa = "=0.4.0"
+rand_core = { version = "0.6", features = ["getrandom"] }
+getrandom = "0.2"
 
 [dev-dependencies]
 litesvm = "0.6"
