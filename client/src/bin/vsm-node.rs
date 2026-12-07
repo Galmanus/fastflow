@@ -149,15 +149,39 @@ fn cached(node: &Node, key: String, ttl: Duration, f: impl FnOnce() -> Reply) ->
     (code, v)
 }
 
-fn price_history(node: &Node, from: Option<String>, to: Option<String>) -> Reply {
+const ASSETS: [&str; 3] = ["SOL", "BTC", "ETH"];
+
+/// `?asset=` (default SOL), upper-cased, or the 400 to send.
+fn asset_param(a: Option<String>) -> Result<String, Reply> {
+    let a = a.unwrap_or_else(|| "SOL".into()).to_ascii_uppercase();
+    if ASSETS.contains(&a.as_str()) {
+        Ok(a)
+    } else {
+        Err((400, json!({"error": "asset must be SOL, BTC or ETH"})))
+    }
+}
+
+fn price(node: &Node, asset: Option<String>) -> Reply {
+    let a = match asset_param(asset) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    cached(node, format!("price:{a}"), Duration::from_secs(15), || vsm_json(node, &["price", "--asset", &a]))
+}
+
+fn price_history(node: &Node, asset: Option<String>, from: Option<String>, to: Option<String>) -> Reply {
+    let a = match asset_param(asset) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
     let (Some(from), Some(to)) = (from.and_then(|f| f.parse::<i64>().ok()), to.and_then(|t| t.parse::<i64>().ok())) else {
         return (400, json!({"error": "?from=<unix>&to=<unix> required"}));
     };
     if from <= 0 || from >= to || to - from > 7200 {
         return (400, json!({"error": "need 0 < from < to and a window of at most 7200 s"}));
     }
-    cached(node, format!("hist:{}:{}", from / 60, to / 60), Duration::from_secs(60), || {
-        vsm_json(node, &["price-history", "--from", &from.to_string(), "--to", &to.to_string()])
+    cached(node, format!("hist:{a}:{}:{}", from / 60, to / 60), Duration::from_secs(60), || {
+        vsm_json(node, &["price-history", "--asset", &a, "--from", &from.to_string(), "--to", &to.to_string()])
     })
 }
 
@@ -430,8 +454,8 @@ fn handle(node: Arc<Node>, mut req: Request) {
     let reply = match (req.method(), parts.as_slice()) {
         (Method::Get, ["health"]) => health(&node),
         (Method::Get, ["markets"]) => markets(&node),
-        (Method::Get, ["price"]) => cached(&node, "price".into(), Duration::from_secs(15), || vsm_json(&node, &["price"])),
-        (Method::Get, ["price", "history"]) => price_history(&node, q("from"), q("to")),
+        (Method::Get, ["price"]) => price(&node, q("asset")),
+        (Method::Get, ["price", "history"]) => price_history(&node, q("asset"), q("from"), q("to")),
         (Method::Get, ["market", pk, "tickets"]) if is_pubkey(pk) => {
             cached(&node, format!("tickets:{pk}"), Duration::from_secs(5), || vsm_json(&node, &["tickets", "--market", pk]))
         }

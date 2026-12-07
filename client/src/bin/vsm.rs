@@ -3,7 +3,7 @@
 //!   vsm setup [--members N]                         fresh test dollar, pool, N deposited notes
 //!   vsm add-members --n N                           N more deposited notes in the same pool
 //!   vsm resolver                                    FN-DSA-512 resolver key for this program (key reused from disk)
-//!   vsm create --question <q> (--close-in <min> | --close-at <unix>) [--deadline-in <min>] [--window <min>] [--price-open <P>]
+//!   vsm create --question <q> (--close-in <min> | --close-at <unix>) [--deadline-in <min>] [--window <min>] [--price-open <P>] [--asset A]
 //!   vsm bet --market <pk> (--side yes|no | --commitment <C>) [--fast] [--progress-json]
 //!   vsm resolve --market <pk> --outcome yes|no [--price-close <x>] [--source <s>]
 //!   vsm reveal --market <pk> [--ticket <C> | --commitment <C> --side yes|no --salt <hex> --key-hash <hex>]
@@ -15,8 +15,8 @@
 //!   vsm markets                                     every v2 market made here, public view (JSON)
 //!   vsm ticket --market <pk> --commitment <C>       {state, key_hash} read from chain (JSON)
 //!   vsm tickets --market <pk>                       every ticket of a market, newest first (JSON)
-//!   vsm price | vsm price-history --from <unix> --to <unix>   SOL/USD (JSON)
-//!   vsm oracle [--once]                             hourly SOL/USD markets: create, resolve with Falcon, pay local winners
+//!   vsm price [--asset A] | vsm price-history [--asset A] --from <unix> --to <unix>   A/USD, A = SOL|BTC|ETH (JSON)
+//!   vsm oracle [--once]                             hourly SOL, BTC, ETH markets: create, resolve with Falcon, pay local winners
 //!   vsm close-buffer --buffer <pk>                  rent back from a bet interrupted mid-verification
 //!
 //! Two ways to bet. `--side` keeps the side, the salt and a fresh FN-DSA-512 key
@@ -77,6 +77,28 @@ struct MarketEntry {
     price_open: Option<f64>,
     #[serde(default)]
     price_close: Option<f64>,
+    /// SOL | BTC | ETH; markets made before assets existed are SOL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset: Option<String>,
+}
+
+impl MarketEntry {
+    fn asset(&self) -> &str {
+        self.asset.as_deref().unwrap_or("SOL")
+    }
+}
+
+/// (symbol, CoinGecko id, Binance USDT pair) for every asset the oracle lists.
+const ASSETS: [(&str, &str, &str); 3] = [("SOL", "solana", "SOLUSDT"), ("BTC", "bitcoin", "BTCUSDT"), ("ETH", "ethereum", "ETHUSDT")];
+/// The oracle opens no new market while the operator (who pays market rent) holds less.
+const ORACLE_MIN_OPERATOR_LAMPORTS: u64 = 30_000_000;
+
+fn asset_info(sym: &str) -> (&'static str, &'static str, &'static str) {
+    ASSETS
+        .iter()
+        .copied()
+        .find(|(s, _, _)| s.eq_ignore_ascii_case(sym))
+        .unwrap_or_else(|| die(&format!("unknown asset {sym}: one of SOL, BTC, ETH")))
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -230,6 +252,7 @@ fn main() {
                 arg(&a, "--deadline-in").map(|n| n.parse().unwrap()).unwrap_or(24 * 60) * 60,
                 arg(&a, "--window").map(|n| n.parse().unwrap()).unwrap_or(60) * 60,
                 arg(&a, "--price-open").map(|p| p.parse().unwrap()),
+                arg(&a, "--asset").map(|x| asset_info(&x).0.to_string()),
             );
         }
         "bet" => {
@@ -277,8 +300,9 @@ fn main() {
         "markets" => markets(),
         "ticket" => ticket(&market(), &h32(&need(&a, "--commitment"), "commitment")),
         "tickets" => tickets(&market()),
-        "price" => price(),
+        "price" => price(asset_info(&arg(&a, "--asset").unwrap_or_else(|| "SOL".into())).0),
         "price-history" => price_history(
+            asset_info(&arg(&a, "--asset").unwrap_or_else(|| "SOL".into())).0,
             need(&a, "--from").parse().unwrap_or_else(|_| die("--from must be unix seconds")),
             need(&a, "--to").parse().unwrap_or_else(|_| die("--to must be unix seconds")),
         ),
@@ -405,7 +429,7 @@ fn resolver() {
     println!("resolver {resolver}");
 }
 
-fn create(question: &str, close_ts: i64, deadline_secs: i64, window_secs: i64, price_open: Option<f64>) -> Pubkey {
+fn create(question: &str, close_ts: i64, deadline_secs: i64, window_secs: i64, price_open: Option<f64>, asset: Option<String>) -> Pubkey {
     let r = rpc();
     let s = load();
     let operator = key(&s.operator);
@@ -436,6 +460,7 @@ fn create(question: &str, close_ts: i64, deadline_secs: i64, window_secs: i64, p
             oracle: price_open.is_some(),
             price_open,
             price_close: None,
+            asset,
         })
     });
     println!("market {m}");
@@ -870,10 +895,18 @@ fn markets() {
         for ((k, e), a) in chunk_keys.iter().zip(chunk).zip(accts) {
             let Some(a) = a.filter(|a| a.owner == mk::MARKET_ID) else { continue };
             let Some(m) = MarketState::parse(&a.data) else { continue };
-            out.push(mk::status(k, &m, &e.question, e.resolve_sig.clone(), (e.price_open, e.price_close), now(), None));
+            out.push((mk::status(k, &m, &e.question, e.resolve_sig.clone(), (e.price_open, e.price_close), now(), None), e.asset()));
         }
     }
-    out.sort_by_key(|st| std::cmp::Reverse(st.close_ts));
+    out.sort_by_key(|(st, _)| std::cmp::Reverse(st.close_ts));
+    let out: Vec<serde_json::Value> = out
+        .into_iter()
+        .map(|(st, asset)| {
+            let mut v = serde_json::to_value(st).unwrap();
+            v["asset"] = asset.into();
+            v
+        })
+        .collect();
     println!("{}", serde_json::to_string(&out).unwrap());
 }
 
@@ -946,28 +979,38 @@ fn tickets(market: &Pubkey) {
     println!("{}", serde_json::Value::Array(out));
 }
 
-/// SOL/USD now, from the oracle's own source chain.
-fn price() {
-    match sol_usd() {
-        Ok((usd, source)) => println!("{}", serde_json::json!({"usd": usd, "ts": now(), "source": source})),
+/// A/USD now, from the oracle's own source chain.
+fn price(asset: &str) {
+    match usd_prices().map(|(px, src)| (px.into_iter().find(|(a, _)| *a == asset), src)) {
+        Ok((Some((_, usd)), source)) => println!("{}", serde_json::json!({"asset": asset, "usd": usd, "ts": now(), "source": source})),
+        Ok((None, _)) => die(&format!("price: no {asset} price")),
         Err(e) => die(&format!("price: {e}")),
     }
 }
 
-/// SOL/USD points between `from` and `to` (at most two hours), CoinGecko Pro
-/// when its key is on this machine, the public API otherwise. The key is sent
-/// only as a header and never printed.
-fn price_history(from: i64, to: i64) {
+fn http_client(secs: u64) -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(secs))
+        .user_agent("vineland-sealed-oracle")
+        .build()
+        .unwrap_or_else(|e| die(&e.to_string()))
+}
+
+/// The CoinGecko Pro key, read from outside the repo; sent only as a header, never printed.
+fn coingecko_key() -> Option<String> {
+    std::fs::read_to_string(dir().join("coingecko.key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+/// A/USD points between `from` and `to` (at most two hours), CoinGecko Pro
+/// when its key is on this machine, the public API otherwise.
+fn price_history(asset: &str, from: i64, to: i64) {
     if from >= to || to - from > 7200 || from <= 0 {
         die("need 0 < from < to and a window of at most 7200 s");
     }
-    let http = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("vineland-sealed-oracle")
-        .build()
-        .unwrap_or_else(|e| die(&e.to_string()));
-    let pro_key = std::fs::read_to_string(dir().join("coingecko.key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-    let path = format!("coins/solana/market_chart/range?vs_currency=usd&from={from}&to={to}");
+    let (_, cg_id, _) = asset_info(asset);
+    let http = http_client(15);
+    let pro_key = coingecko_key();
+    let path = format!("coins/{cg_id}/market_chart/range?vs_currency=usd&from={from}&to={to}");
     let (req, source) = match &pro_key {
         Some(k) => (http.get(format!("https://pro-api.coingecko.com/api/v3/{path}")).header("x-cg-pro-api-key", k), "coingecko-pro"),
         None => (http.get(format!("https://api.coingecko.com/api/v3/{path}")), "coingecko"),
@@ -985,44 +1028,54 @@ fn price_history(from: i64, to: i64) {
                 .collect()
         })
         .unwrap_or_default();
-    println!("{}", serde_json::json!({"points": points, "source": source}));
+    println!("{}", serde_json::json!({"asset": asset, "points": points, "source": source}));
 }
 
 // ---- the hourly oracle ---------------------------------------------------------
 
-/// SOL/USD spot: CoinGecko, falling back to Binance's SOL/USDT when CoinGecko fails.
-fn sol_usd() -> Result<(f64, &'static str), String> {
-    let http = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent("vineland-sealed-oracle")
-        .build()
-        .map_err(|e| e.to_string())?;
-    let get = |url: &str| -> Result<serde_json::Value, String> {
-        http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.json()).map_err(|e| e.to_string())
-    };
-    // CoinGecko Pro (Analyst plan) when its key is on this machine, outside the
-    // repo: ~/.vineland/devnet/sealed/coingecko.key. Public endpoint otherwise.
-    let pro_key = std::fs::read_to_string(dir().join("coingecko.key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-    let url = "simple/price?ids=solana&vs_currencies=usd&precision=2";
+/// USD spot for every listed asset in one CoinGecko call (Pro when the key is
+/// on this machine), falling back to Binance's USDT pairs when CoinGecko fails.
+/// Never fails silently: an asset missing from both sources is left out.
+fn usd_prices() -> Result<(Vec<(&'static str, f64)>, &'static str), String> {
+    let http = http_client(10);
+    let ids = ASSETS.iter().map(|a| a.1).collect::<Vec<_>>().join(",");
+    let url = format!("simple/price?ids={ids}&vs_currencies=usd&precision=2");
+    let pro_key = coingecko_key();
     let cg = match &pro_key {
-        Some(k) => http
-            .get(format!("https://pro-api.coingecko.com/api/v3/{url}"))
-            .header("x-cg-pro-api-key", k)
+        Some(k) => http.get(format!("https://pro-api.coingecko.com/api/v3/{url}")).header("x-cg-pro-api-key", k),
+        None => http.get(format!("https://api.coingecko.com/api/v3/{url}")),
+    }
+    .send()
+    .and_then(|r| r.error_for_status())
+    .and_then(|r| r.json::<serde_json::Value>())
+    .map_err(|e| e.without_url().to_string());
+    let source = if pro_key.is_some() { "coingecko-pro" } else { "coingecko" };
+    if let Ok(v) = &cg {
+        let px: Vec<(&str, f64)> = ASSETS.iter().filter_map(|(sym, id, _)| Some((*sym, v[*id]["usd"].as_f64()?))).collect();
+        if px.len() == ASSETS.len() {
+            return Ok((px, source));
+        }
+    }
+    let mut px = vec![];
+    let mut errs = vec![];
+    for (sym, _, pair) in ASSETS {
+        match http
+            .get(format!("https://api.binance.com/api/v3/ticker/price?symbol={pair}"))
             .send()
             .and_then(|r| r.error_for_status())
             .and_then(|r| r.json::<serde_json::Value>())
-            .map_err(|e| e.to_string()),
-        None => get(&format!("https://api.coingecko.com/api/v3/{url}")),
+        {
+            Ok(v) => match v["price"].as_str().and_then(|p| p.parse::<f64>().ok()) {
+                Some(p) => px.push((sym, p)),
+                None => errs.push(format!("{sym}: no price")),
+            },
+            Err(e) => errs.push(format!("{sym}: {}", e.without_url())),
+        }
     }
-    .and_then(|v| v["solana"]["usd"].as_f64().ok_or_else(|| "no solana.usd".to_string()));
-    let source = if pro_key.is_some() { "coingecko-pro" } else { "coingecko" };
-    match cg {
-        Ok(p) => Ok((p, source)),
-        Err(e1) => get("https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT")
-            .and_then(|v| v["price"].as_str().and_then(|p| p.parse().ok()).ok_or_else(|| "no price".to_string()))
-            .map(|p| (p, "binance"))
-            .map_err(|e2| format!("coingecko: {e1}; binance: {e2}")),
+    if px.is_empty() {
+        return Err(format!("coingecko: {}; binance: {}", cg.err().unwrap_or_else(|| "incomplete".into()), errs.join(", ")));
     }
+    Ok((px, "binance"))
 }
 
 /// "Dec 7, 2026 21:00" for a unix time, UTC (days-from-civil, Hinnant).
@@ -1041,10 +1094,10 @@ fn utc_label(ts: i64) -> String {
     format!("{} {d}, {y} {:02}:{:02}", M[(mo - 1) as usize], secs / 3600, secs % 3600 / 60)
 }
 
-fn oracle_question(p: f64, close_ts: i64) -> String {
+fn oracle_question(asset: &str, p: f64, close_ts: i64) -> String {
     let label = utc_label(close_ts);
     let (date, time) = label.rsplit_once(' ').unwrap();
-    format!("Will SOL/USD be above ${p:.2} at {time} UTC on {date}?")
+    format!("Will {asset}/USD be above ${p:.2} at {time} UTC on {date}?")
 }
 
 fn log_oracle(v: serde_json::Value) {
@@ -1056,7 +1109,10 @@ fn log_oracle(v: serde_json::Value) {
 /// Runs a `vsm` subcommand as a child process: a failed step is logged and the
 /// loop goes on (every in-process step exits on failure, which a loop cannot).
 fn sub(args: &[&str]) -> Result<String, String> {
+    // A rebuild replaces this binary while the loop runs; Linux then reports
+    // "<path> (deleted)". The path itself holds the new build.
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
+    let me = PathBuf::from(me.to_string_lossy().trim_end_matches(" (deleted)").to_string());
     let out = std::process::Command::new(me).args(args).output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -1097,6 +1153,14 @@ fn oracle_tick() {
     let s = load();
     let t = now();
     let state = |m: &str| r.client.get_account(&pkey(m)).ok().filter(|a| a.owner == mk::MARKET_ID).and_then(|a| MarketState::parse(&a.data));
+    // One price read per tick, for every asset.
+    let prices = usd_prices();
+    let price_of = |asset: &str| -> Result<(f64, &'static str), String> {
+        match &prices {
+            Ok((px, src)) => px.iter().find(|(a, _)| *a == asset).map(|(_, p)| (*p, *src)).ok_or_else(|| format!("no {asset} price")),
+            Err(e) => Err(e.clone()),
+        }
+    };
 
     // 1. resolve every closed oracle market
     for e in s.markets.iter().filter(|e| e.oracle && e.resolve_sig.is_none() && e.close_ts.is_some_and(|c| t >= c)) {
@@ -1104,40 +1168,52 @@ fn oracle_tick() {
         if m.phase != 0 || t > m.resolve_deadline_ts {
             continue;
         }
-        let (Some(p), Ok((close, source))) = (e.price_open, sol_usd()) else {
+        let (Some(p), Ok((close, source))) = (e.price_open, price_of(e.asset())) else {
             eprintln!("oracle: no price for {}, retrying", e.market);
             continue;
         };
         let outcome = if close > p { "yes" } else { "no" };
         match sub(&["resolve", "--market", &e.market, "--outcome", outcome, "--price-close", &close.to_string()]) {
             Ok(tx) => log_oracle(serde_json::json!({
-                "event": "resolve", "market": e.market, "question": e.question, "price_open": p, "price_close": close,
+                "event": "resolve", "asset": e.asset(), "market": e.market, "question": e.question, "price_open": p, "price_close": close,
                 "source": source, "close_ts": m.close_ts, "observed_ts": t, "outcome": outcome, "resolve_sig": tx,
             })),
             Err(err) => eprintln!("oracle: resolve {} failed: {err}", e.market),
         }
     }
 
-    // 2. keep one market open for the next hour
+    // 2. keep one market open per asset for the next close
     let close_ts = next_close(t);
-    if !s.markets.iter().any(|e| e.oracle && e.close_ts == Some(close_ts)) {
-        match sol_usd() {
+    let operator = key(&s.operator).pubkey();
+    let op_lamports = r.client.get_balance(&operator).unwrap_or(0);
+    eprintln!("oracle tick {t}: operator {operator} holds {} SOL", op_lamports as f64 / 1e9);
+    for (asset, _, _) in ASSETS {
+        if s.markets.iter().any(|e| e.oracle && e.asset() == asset && e.close_ts == Some(close_ts)) {
+            continue;
+        }
+        if op_lamports < ORACLE_MIN_OPERATOR_LAMPORTS {
+            log_oracle(serde_json::json!({
+                "event": "skip_create", "asset": asset, "close_ts": close_ts, "reason": "operator low on SOL", "operator_lamports": op_lamports,
+            }));
+            continue;
+        }
+        match price_of(asset) {
             Ok((p, source)) => {
                 let p = (p * 100.0).round() / 100.0;
-                let q = oracle_question(p, close_ts);
+                let q = oracle_question(asset, p, close_ts);
                 let args = [
                     "create", "--question", &q, "--close-at", &close_ts.to_string(), "--deadline-in", &ORACLE_DEADLINE_MIN.to_string(),
-                    "--window", &ORACLE_WINDOW_MIN.to_string(), "--price-open", &p.to_string(),
+                    "--window", &ORACLE_WINDOW_MIN.to_string(), "--price-open", &p.to_string(), "--asset", asset,
                 ];
                 match sub(&args) {
                     Ok(out) => log_oracle(serde_json::json!({
-                        "event": "create", "market": out.trim_start_matches("market ").trim(), "question": q,
+                        "event": "create", "asset": asset, "market": out.trim_start_matches("market ").trim(), "question": q,
                         "price_open": p, "source": source, "opened_ts": t, "close_ts": close_ts,
                     })),
-                    Err(err) => eprintln!("oracle: create failed: {err}"),
+                    Err(err) => eprintln!("oracle: create {asset} failed: {err}"),
                 }
             }
-            Err(err) => eprintln!("oracle: no price to open a market: {err}"),
+            Err(err) => eprintln!("oracle: no {asset} price to open a market: {err}"),
         }
     }
 
@@ -1175,7 +1251,8 @@ mod tests {
         assert_eq!(utc_label(0), "Jan 1, 1970 00:00");
         // 1796686142 = 20:29:02 BRT on Dec 7, 2026 (market 3's close) = 23:29:02 UTC
         assert_eq!(utc_label(1_796_686_142), "Dec 7, 2026 23:29");
-        assert_eq!(oracle_question(59.634, 1_796_688_000), "Will SOL/USD be above $59.63 at 00:00 UTC on Dec 8, 2026?");
+        assert_eq!(oracle_question("SOL", 59.634, 1_796_688_000), "Will SOL/USD be above $59.63 at 00:00 UTC on Dec 8, 2026?");
+        assert_eq!(oracle_question("BTC", 97_123.456, 1_796_688_000), "Will BTC/USD be above $97123.46 at 00:00 UTC on Dec 8, 2026?");
     }
 
     #[test]
