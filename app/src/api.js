@@ -6,6 +6,7 @@
 //   POST /api/tickets/:c/claim
 import * as fx from "./fixtures/index.js";
 import base from "./fixtures/status.json";
+import * as chain from "./chain.js";
 
 export const FIXTURE = import.meta.env.VITE_FIXTURE !== "0";
 const API = import.meta.env.VITE_API_BASE || "";
@@ -40,7 +41,12 @@ async function call(method, path, body) {
 }
 
 export async function getMarket(pk = MARKET) {
-  const m = FIXTURE ? await fx.getMarket(pk) : await call("GET", `/api/market/${pk}`);
+  // Public deployment without a node: read the market account straight from devnet.
+  const m = FIXTURE
+    ? await fx.getMarket(pk)
+    : PUBLIC && !API
+      ? await chain.getMarket(pk, import.meta.env.VITE_QUESTION)
+      : await call("GET", `/api/market/${pk}`);
   if (PUBLIC) delete m.my_tickets;
   return m;
 }
