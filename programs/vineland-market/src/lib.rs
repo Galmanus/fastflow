@@ -34,6 +34,9 @@ pub const POOL_ID: Pubkey = pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VX
 const POOL_MINT: usize = 8 + 32;
 const POOL_NOTE: usize = 8 + 32 * 3;
 const POOL_FEE_BPS: usize = POOL_NOTE + 8;
+/// The market's fee, in basis points of the pot. Winners split the rest; the fee
+/// stays in the pot and reaches the treasury on sweep, with the rounding dust.
+pub const MARKET_FEE_BPS: u64 = 200;
 
 /// The riverrun M31 verifier program (unchanged, devnet).
 pub const VERIFIER_ID: Pubkey = pubkey!("8vPHUTH27WXYNvNoaBTJGWWceNSVrNXHZSTYkaywkcYo");
@@ -240,7 +243,12 @@ pub mod vineland_market {
         let a = &ctx.accounts;
         verify_payout(&a.bettor_key, &m.key(), &a.ticket.commitment, &a.destination.key(), &sig)?;
 
-        let share = if m.share == 0 { m.pot / m.winners as u64 } else { m.share };
+        let share = if m.share == 0 {
+            let net = (m.pot as u128 * (10_000 - MARKET_FEE_BPS) as u128 / 10_000) as u64;
+            net / m.winners as u64
+        } else {
+            m.share
+        };
         let id = m.market_id.to_le_bytes();
         let seeds: &[&[u8]] = &[b"market", m.authority.as_ref(), &id, &[m.bump]];
         move_tokens(&a.token_program, &a.pot, &a.mint, &a.destination.to_account_info(), &a.market, seeds, share)?;
@@ -253,7 +261,8 @@ pub mod vineland_market {
     }
 
     /// After the reveal window, once every revealed winner is paid: whatever is
-    /// left (rounding dust, or the whole pot when nobody won) goes to the treasury.
+    /// left (the market fee and rounding dust, or the whole pot when nobody won)
+    /// goes to the treasury.
     pub fn sweep(ctx: Context<Sweep>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let m = &ctx.accounts.market;

@@ -1174,7 +1174,7 @@ fn claim_replayed_signature_to_other_destination() {
     // the bettor's own transaction still lands
     let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &mine, &sig);
     ctx.send(&ixs, &[]).expect("bettor claim");
-    assert_eq!((ctx.balance(&mine), ctx.balance(&bots)), (TICKET, 0));
+    assert_eq!((ctx.balance(&mine), ctx.balance(&bots)), (960_694, 0)); // the pot less the 2% fee
 }
 
 #[test]
@@ -1225,12 +1225,20 @@ fn claim_pays_share_once() {
     let cu = res.expect("claim");
     println!("claim with FN-DSA-512 verification: {cu} CU");
     assert!(cu < 1_400_000);
-    assert_eq!(ctx.balance(&tok), 2 * TICKET);
+    // 2% of the pot is the market's fee: the winner gets the other 98%
+    assert_eq!(ctx.balance(&tok), 1_921_388);
     let b = &bets[0];
     let ixs = ctx.claim_ix(&m, &b.c, &b.key_hash, &tok, &sign_payout(&b.sk, &m, &b.c, &tok));
     expect_err(ctx.send(&ixs, &[]), NOT_REVEALED);
     let v = ctx.market(&m);
-    assert_eq!((v.share, v.claimed), (2 * TICKET, 1));
+    assert_eq!((v.share, v.claimed), (1_921_388, 1));
+    // the fee stays in the pot and goes to the treasury on sweep
+    let treasury = ctx.treasury;
+    let before = ctx.balance(&treasury);
+    let ix = ctx.sweep_ix(&m);
+    ctx.send(&[ix], &[]).expect("sweep");
+    assert_eq!(ctx.balance(&treasury) - before, 39_212);
+    assert_eq!(1_921_388 + 39_212, 2 * TICKET);
 }
 
 #[test]
@@ -1277,13 +1285,14 @@ fn three_winners_uneven_pot() {
     for b in &bets[..3] {
         let (res, tok) = ctx.claim(&m, b);
         res.expect("claim");
-        assert_eq!(ctx.balance(&tok), 1_307_066);
+        assert_eq!(ctx.balance(&tok), 1_280_925);
     }
     let ix = ctx.sweep_ix(&m);
     ctx.send(&[ix], &[]).expect("sweep");
     let dust = ctx.balance(&treasury) - before;
     let v = ctx.market(&m);
-    assert_eq!((v.pot, v.share, dust, v.phase), (4 * TICKET, 1_307_066, 2, 2));
+    // fee (2% of the pot) plus rounding dust
+    assert_eq!((v.pot, v.share, dust, v.phase), (4 * TICKET, 1_280_925, 78_425, 2));
     assert_eq!(v.share * 3 + dust, v.pot);
     assert_eq!(ctx.balance(&pda(&[b"pot", m.as_ref()])), 0);
 }
@@ -1530,7 +1539,7 @@ fn bet_direct_winner_claims_with_falcon() {
     warp(&mut ctx, REVEAL_END);
     let (res, tok) = ctx.claim(&m, &yes);
     res.expect("claim");
-    assert_eq!(ctx.balance(&tok), 2 * TICKET);
+    assert_eq!(ctx.balance(&tok), 1_921_388); // both tickets less the 2% fee
 }
 
 #[test]
