@@ -58,6 +58,7 @@ const BAD_CONFIG: u32 = 6022;
 const PAST_DEADLINE: u32 = 6023;
 const UNCLAIMED_WINNERS: u32 = 6024;
 const BAD_BETTOR_KEY: u32 = 6025;
+const WRONG_FUNDING_ACCOUNT: u32 = 6026;
 const CONSTRAINT_SEEDS: u32 = 2006;
 
 pub fn disc(name: &str) -> [u8; 8] {
@@ -1455,4 +1456,163 @@ fn vectors_match_client() {
     assert_eq!(hex(commitment(&m, 1, &[2; 32], &[3; 32])), "479c7bc6c5757048d5c88f0445d8ae370d430ca0cc5a96b41cf1fc3597bb3354");
     assert_eq!(hex(payout_digest(&m, &[5; 32], &Pubkey::new_from_array([4; 32]))), "0125fe7dac80c1ebb993b0ab967b38f43e07ccd8caa5bcc6ed3ebf787dcfbbc8");
     assert_eq!(hex(resolve_digest(&m, 1)), "835a4dda2280067cee0273fb13120d5909b1198a3c6707cd960c9af5e3206025");
+}
+
+// ---- fast path: a sealed bet in one transaction, no STARK ------------------
+// The side is hidden by the commitment; the money only moves on the bettor's
+// Falcon signature (claim, refund). What it does not hide: the funding wallet.
+
+impl Ctx {
+    pub fn bet_direct_ix(&self, market: &Pubkey, c: &[u8; 32], funding: &Pubkey, funder: &Pubkey) -> Instruction {
+        let mut data = disc("bet_direct").to_vec();
+        data.extend_from_slice(c);
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: vec![
+                AccountMeta::new(*market, false),
+                AccountMeta::new(pda(&[b"ticket", market.as_ref(), c]), false),
+                AccountMeta::new(pda(&[b"pot", market.as_ref()]), false),
+                AccountMeta::new(*funding, false),
+                AccountMeta::new_readonly(self.mint, false),
+                AccountMeta::new_readonly(*funder, true),
+                AccountMeta::new(self.authority.pubkey(), true),
+                AccountMeta::new_readonly(spl_token::id(), false),
+                AccountMeta::new_readonly(system_program::ID, false),
+            ],
+            data,
+        }
+    }
+}
+
+/// A direct bet funded from a token account the authority owns.
+pub fn direct_bet(ctx: &mut Ctx, m: &Pubkey, side: u8, fund: u64) -> (Bet, Result<u64, TransactionError>, Pubkey) {
+    let salt: [u8; 32] = Pubkey::new_unique().to_bytes();
+    let (sk, vk) = falcon_keypair();
+    let key_hash = key_hash(&vk);
+    let c = commitment(m, side, &salt, &key_hash);
+    let owner = ctx.authority.pubkey();
+    let funding = ctx.token_account(&owner);
+    if fund > 0 {
+        ctx.fund(&funding, fund);
+    }
+    let ix = ctx.bet_direct_ix(m, &c, &funding, &owner);
+    let res = ctx.send(&[ix], &[]);
+    let none = Pubkey::default();
+    (Bet { c, side, salt, sk, vk, key_hash, nullifier: [0; 32], buffer: none, record: none }, res, funding)
+}
+
+#[test]
+fn bet_direct_seals_in_one_transaction() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    let (b, res, funding) = direct_bet(&mut ctx, &m, 1, TICKET);
+    let cu = res.expect("bet_direct");
+    let ix = ctx.bet_direct_ix(&m, &b.c, &funding, &ctx.authority.pubkey());
+    println!("bet_direct: {cu} CU, {} bytes", ctx.wire_len(&[ix]));
+    let t = ctx.ticket(&pda(&[b"ticket", m.as_ref(), &b.c]));
+    assert_eq!((t.state, t.commitment, t.key_hash), (1, b.c, [0u8; 32]));
+    assert_eq!(ctx.balance(&pda(&[b"pot", m.as_ref()])), TICKET);
+    assert_eq!(ctx.balance(&funding), 0);
+    let v = ctx.market(&m);
+    assert_eq!((v.pot, v.sealed_count), (TICKET, 1));
+}
+
+#[test]
+fn bet_direct_winner_claims_with_falcon() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    let (yes, res, _) = direct_bet(&mut ctx, &m, 1, TICKET);
+    res.unwrap();
+    let (_no, res, _) = direct_bet(&mut ctx, &m, 0, TICKET);
+    res.unwrap();
+    resolve_now(&mut ctx, &m, &sk, &r, 1);
+    ctx.reveal(&m, &yes).unwrap();
+    warp(&mut ctx, REVEAL_END);
+    let (res, tok) = ctx.claim(&m, &yes);
+    res.expect("claim");
+    assert_eq!(ctx.balance(&tok), 2 * TICKET);
+}
+
+#[test]
+fn bet_direct_replayed_payout_signature_to_other_destination() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    let (b, res, _) = direct_bet(&mut ctx, &m, 1, TICKET);
+    res.unwrap();
+    resolve_now(&mut ctx, &m, &sk, &r, 1);
+    ctx.reveal(&m, &b).unwrap();
+    warp(&mut ctx, REVEAL_END);
+    ctx.register_bettor(&b);
+    let owner = ctx.authority.pubkey();
+    let (mine, thief) = (ctx.token_account(&owner), ctx.token_account(&Pubkey::new_unique()));
+    let sig = sign_payout(&b.sk, &m, &b.c, &mine);
+    expect_err(ctx.send(&ctx.claim_ix(&m, &b.c, &b.key_hash, &thief, &sig), &[]), BAD_SIGNATURE);
+    ctx.send(&ctx.claim_ix(&m, &b.c, &b.key_hash, &mine, &sig), &[]).expect("own claim");
+}
+
+#[test]
+fn bet_direct_after_close() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, CLOSE);
+    expect_err(direct_bet(&mut ctx, &m, 1, TICKET).1, AFTER_CLOSE);
+}
+
+#[test]
+fn bet_direct_underfunded() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    // spl-token InsufficientFunds = 1
+    expect_err(direct_bet(&mut ctx, &m, 1, TICKET - 1).1, 1);
+    assert_eq!(ctx.market(&m).sealed_count, 0);
+}
+
+#[test]
+fn bet_direct_same_commitment_twice() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    let (b, res, _) = direct_bet(&mut ctx, &m, 1, TICKET);
+    res.unwrap();
+    let owner = ctx.authority.pubkey();
+    let funding = ctx.token_account(&owner);
+    ctx.fund(&funding, TICKET);
+    ctx.svm.expire_blockhash();
+    assert!(ctx.send(&[ctx.bet_direct_ix(&m, &b.c, &funding, &owner)], &[]).is_err());
+    assert_eq!(ctx.market(&m).sealed_count, 1);
+}
+
+#[test]
+fn bet_direct_funding_of_other_mint() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    let owner = ctx.authority.pubkey();
+    let other = Keypair::new();
+    let rent = ctx.svm.minimum_balance_for_rent_exemption(spl_token::state::Mint::LEN);
+    let ixs = [
+        system_instruction::create_account(&owner, &other.pubkey(), rent, spl_token::state::Mint::LEN as u64, &spl_token::id()),
+        spl_token::instruction::initialize_mint2(&spl_token::id(), &other.pubkey(), &owner, None, DECIMALS).unwrap(),
+    ];
+    ctx.send(&ixs, &[&other]).unwrap();
+    let acct = Keypair::new();
+    let rent = ctx.svm.minimum_balance_for_rent_exemption(spl_token::state::Account::LEN);
+    let ixs = [
+        system_instruction::create_account(&owner, &acct.pubkey(), rent, spl_token::state::Account::LEN as u64, &spl_token::id()),
+        spl_token::instruction::initialize_account3(&spl_token::id(), &acct.pubkey(), &other.pubkey(), &owner).unwrap(),
+        spl_token::instruction::mint_to(&spl_token::id(), &other.pubkey(), &acct.pubkey(), &owner, &[], TICKET).unwrap(),
+    ];
+    ctx.send(&ixs, &[&acct]).unwrap();
+    let c = commitment(&m, 1, &[7; 32], &[8; 32]);
+    expect_err(ctx.send(&[ctx.bet_direct_ix(&m, &c, &acct.pubkey(), &owner)], &[]), WRONG_FUNDING_ACCOUNT);
+}
+
+#[test]
+fn bet_direct_refund_after_deadline() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    let (b, res, _) = direct_bet(&mut ctx, &m, 0, TICKET);
+    res.unwrap();
+    warp(&mut ctx, DEADLINE + 1);
+    let (res, tok) = ctx.refund(&m, &b);
+    res.expect("refund");
+    assert_eq!(ctx.balance(&tok), TICKET);
 }

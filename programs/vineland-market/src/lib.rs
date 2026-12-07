@@ -169,6 +169,44 @@ pub mod vineland_market {
         Ok(())
     }
 
+    /// The fast path: a sealed bet in one transaction. The ticket carries only
+    /// the commitment, so the side stays hidden until a winner reveals it, and
+    /// its money only moves on the bettor's FN-DSA-512 signature (claim,
+    /// refund). Unlike `open_ticket` + `seal_ticket`, the funding wallet is
+    /// visible: bettors who also want that hidden go through Vineland.
+    pub fn bet_direct(ctx: Context<BetDirect>, commitment: [u8; 32]) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase == PHASE_OPEN && now < m.close_ts, MarketError::AfterClose);
+        let amount = m.ticket_amount;
+        let a = &ctx.accounts;
+        token::transfer_checked(
+            CpiContext::new(
+                a.token_program.key(),
+                TransferChecked {
+                    from: a.funding.to_account_info(),
+                    mint: a.mint.to_account_info(),
+                    to: a.pot.to_account_info(),
+                    authority: a.funder.to_account_info(),
+                },
+            ),
+            amount,
+            a.mint.decimals,
+        )?;
+        let key = ctx.accounts.market.key();
+        let t = &mut ctx.accounts.ticket;
+        t.market = key;
+        t.commitment = commitment;
+        t.state = TICKET_SEALED;
+        t.key_hash = [0u8; 32];
+        t.bump = ctx.bumps.ticket;
+        t.escrow_bump = 0;
+        let m = &mut ctx.accounts.market;
+        m.pot = m.pot.checked_add(amount).ok_or(MarketError::BadConfig)?;
+        m.sealed_count = m.sealed_count.checked_add(1).ok_or(MarketError::BadConfig)?;
+        Ok(())
+    }
+
     /// A winner opens its ticket. Anyone may submit it: the key hash is inside
     /// the commitment, and only that key can sign the claim, so a copied reveal
     /// gains the copier nothing.
@@ -458,6 +496,33 @@ pub struct CreateMarket<'info> {
     pub resolver: Box<Account<'info, ResolverKey>>,
     #[account(mut)]
     pub authority: Signer<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(commitment: [u8; 32])]
+pub struct BetDirect<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(
+        init,
+        payer = payer,
+        space = 8 + Ticket::INIT_SPACE,
+        seeds = [b"ticket", market.key().as_ref(), commitment.as_ref()],
+        bump
+    )]
+    pub ticket: Account<'info, Ticket>,
+    #[account(mut, seeds = [b"pot", market.key().as_ref()], bump = market.pot_bump)]
+    pub pot: Account<'info, TokenAccount>,
+    #[account(mut, constraint = funding.mint == market.mint @ MarketError::WrongFundingAccount)]
+    pub funding: Account<'info, TokenAccount>,
+    #[account(address = market.mint)]
+    pub mint: Account<'info, Mint>,
+    /// Owner (or delegate) of `funding`; the token program checks it.
+    pub funder: Signer<'info>,
+    #[account(mut)]
+    pub payer: Signer<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
 }

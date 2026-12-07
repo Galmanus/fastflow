@@ -56,4 +56,6 @@ pub enum MarketError {
     UnclaimedWinners,
     #[msg("the bettor key is not an FN-DSA-512 key whose sha256 is the given key hash")]
     BadBettorKey,
+    #[msg("the funding account is not a token account of the market's mint")]
+    WrongFundingAccount,
 }
