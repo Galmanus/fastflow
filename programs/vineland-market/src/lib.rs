@@ -11,6 +11,7 @@
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{Mint, Token, TokenAccount};
+use fn_dsa_vrfy::{VerifyingKey, VerifyingKey512, DOMAIN_NONE, HASH_ID_RAW};
 
 pub mod error;
 pub mod state;
@@ -27,6 +28,10 @@ pub const POOL_ID: Pubkey = pubkey!("3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VX
 const POOL_MINT: usize = 8 + 32;
 const POOL_NOTE: usize = 8 + 32 * 3;
 const POOL_FEE_BPS: usize = POOL_NOTE + 8;
+
+pub const RESOLVE_DOMAIN: &[u8] = b"vsm-resolve-v1";
+pub const OUTCOME_NO: u8 = 0;
+pub const OUTCOME_YES: u8 = 1;
 
 #[program]
 pub mod vineland_market {
@@ -78,6 +83,63 @@ pub mod vineland_market {
         t.payout = Pubkey::default();
         t.bump = ctx.bumps.ticket;
         t.escrow_bump = ctx.bumps.escrow;
+        Ok(())
+    }
+
+    /// The oracle creates its key account; the key is written next, then locked.
+    pub fn init_resolver_key(ctx: Context<InitResolverKey>) -> Result<()> {
+        let r = &mut ctx.accounts.resolver;
+        r.authority = ctx.accounts.authority.key();
+        r.len = 0;
+        r.locked = false;
+        r.vk = [0u8; VK_LEN];
+        r.bump = ctx.bumps.resolver;
+        Ok(())
+    }
+
+    /// The 897-byte key does not fit in one transaction with anything else.
+    pub fn write_resolver_key(ctx: Context<EditResolverKey>, offset: u16, chunk: Vec<u8>) -> Result<()> {
+        let r = &mut ctx.accounts.resolver;
+        require!(!r.locked, MarketError::KeyLocked);
+        let start = offset as usize;
+        let end = start.checked_add(chunk.len()).ok_or(MarketError::BadConfig)?;
+        require!(end <= VK_LEN, MarketError::BadConfig);
+        r.vk[start..end].copy_from_slice(&chunk);
+        r.len = r.len.max(end as u16);
+        Ok(())
+    }
+
+    /// Freezes the key. Refuses a key that does not decode as FN-DSA-512, so a
+    /// market can never be bound to a resolver that could not sign.
+    pub fn lock_resolver_key(ctx: Context<EditResolverKey>) -> Result<()> {
+        let r = &mut ctx.accounts.resolver;
+        require!(!r.locked, MarketError::KeyLocked);
+        require!(
+            r.len as usize == VK_LEN && VerifyingKey512::decode(&r.vk).is_some(),
+            MarketError::BadSignature
+        );
+        r.locked = true;
+        Ok(())
+    }
+
+    /// Anyone submits; the FN-DSA-512 signature over
+    /// sha256("vsm-resolve-v1" ‖ market ‖ outcome) is the authorization.
+    pub fn resolve(ctx: Context<Resolve>, outcome: u8, sig: Vec<u8>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &ctx.accounts.market;
+        require!(m.phase == PHASE_OPEN, MarketError::AlreadyResolved);
+        require!(now >= m.close_ts, MarketError::BeforeClose);
+        require!(now <= m.resolve_deadline_ts, MarketError::PastDeadline);
+        require!(outcome == OUTCOME_NO || outcome == OUTCOME_YES, MarketError::BadOutcome);
+
+        let digest = solana_sha256_hasher::hashv(&[RESOLVE_DOMAIN, m.key().as_ref(), &[outcome]]).to_bytes();
+        let vk = VerifyingKey512::decode(&ctx.accounts.resolver.vk).ok_or(MarketError::BadSignature)?;
+        require!(vk.verify(&sig, &DOMAIN_NONE, &HASH_ID_RAW, &digest), MarketError::BadSignature);
+
+        let m = &mut ctx.accounts.market;
+        m.phase = PHASE_RESOLVED;
+        m.outcome = outcome;
+        m.resolved_ts = now;
         Ok(())
     }
 }
@@ -157,4 +219,35 @@ pub struct OpenTicket<'info> {
     pub payer: Signer<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct InitResolverKey<'info> {
+    #[account(
+        init,
+        payer = authority,
+        space = 8 + ResolverKey::INIT_SPACE,
+        seeds = [b"resolver", authority.key().as_ref()],
+        bump
+    )]
+    pub resolver: Box<Account<'info, ResolverKey>>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct EditResolverKey<'info> {
+    #[account(mut, seeds = [b"resolver", authority.key().as_ref()], bump = resolver.bump, has_one = authority)]
+    pub resolver: Box<Account<'info, ResolverKey>>,
+    #[account(mut)]
+    pub authority: Signer<'info>,
+}
+
+#[derive(Accounts)]
+pub struct Resolve<'info> {
+    #[account(mut)]
+    pub market: Account<'info, Market>,
+    #[account(address = market.resolver @ MarketError::WrongResolver)]
+    pub resolver: Box<Account<'info, ResolverKey>>,
 }

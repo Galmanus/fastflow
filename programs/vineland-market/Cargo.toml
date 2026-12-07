@@ -24,9 +24,15 @@ no-log-ix-name = []
 anchor-lang = "=1.1.2"
 anchor-spl = { version = "=1.1.2", default-features = false, features = ["token", "token_2022"] }
 solana-sha256-hasher = "3"
+# FN-DSA-512 (Falcon) verifier, pre-FIPS 206 implementation by Thomas Pornin
+# (github.com/pornin/rust-fn-dsa, Unlicense). VerifyingKey512 only: the 1024 and
+# Standard keys exceed the 4096-byte SBF stack frame (spike, 2026-12-07).
+fn-dsa-vrfy = "=0.4.0"
 
 [dev-dependencies]
 litesvm = "0.6"
 solana-sdk = "2"
 spl-token = "7"
 sha2 = "0.10"
+fn-dsa = "=0.4.0"
+rand_core = { version = "0.6", features = ["getrandom"] }

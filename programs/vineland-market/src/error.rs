@@ -50,4 +50,6 @@ pub enum MarketError {
     BadOutcome,
     #[msg("bad market configuration: close in the future, resolve deadline after close, reveal window above zero")]
     BadConfig,
+    #[msg("the resolve deadline has passed: the market is void and tickets refund")]
+    PastDeadline,
 }

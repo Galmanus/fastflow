@@ -34,7 +34,14 @@ const T0: i64 = 1_800_000_000;
 // MarketError, Anchor numbers from 6000 in declaration order.
 const AFTER_CLOSE: u32 = 6000;
 const KEY_NOT_LOCKED: u32 = 6005;
+const BEFORE_CLOSE: u32 = 6001;
+const ALREADY_RESOLVED: u32 = 6002;
+const BAD_SIGNATURE: u32 = 6004;
+const KEY_LOCKED: u32 = 6006;
+const WRONG_RESOLVER: u32 = 6007;
+const BAD_OUTCOME: u32 = 6021;
 const BAD_CONFIG: u32 = 6022;
+const PAST_DEADLINE: u32 = 6023;
 
 pub fn disc(name: &str) -> [u8; 8] {
     let h = Sha256::digest(format!("global:{name}").as_bytes());
@@ -389,4 +396,201 @@ fn open_ticket_twice() {
         Err(TransactionError::InstructionError(0, _)) => {}
         other => panic!("second open must fail at the open ix, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------- Task 2
+
+use fn_dsa::{
+    sign_key_size, signature_size, vrfy_key_size, KeyPairGenerator, KeyPairGeneratorStandard, SigningKey,
+    SigningKeyStandard, DOMAIN_NONE, FN_DSA_LOGN_512, HASH_ID_RAW,
+};
+use rand_core::OsRng;
+use solana_sdk::compute_budget::ComputeBudgetInstruction;
+
+pub fn falcon_keypair() -> (Vec<u8>, Vec<u8>) {
+    let mut kg = KeyPairGeneratorStandard::default();
+    let mut sk = vec![0u8; sign_key_size(FN_DSA_LOGN_512)];
+    let mut vk = vec![0u8; vrfy_key_size(FN_DSA_LOGN_512)];
+    kg.keygen(FN_DSA_LOGN_512, &mut OsRng, &mut sk, &mut vk);
+    (sk, vk)
+}
+
+/// sha256("vsm-resolve-v1" ‖ market ‖ outcome)
+pub fn resolve_digest(market: &Pubkey, outcome: u8) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"vsm-resolve-v1");
+    h.update(market.as_ref());
+    h.update([outcome]);
+    h.finalize().into()
+}
+
+pub fn sign_resolve(sk: &[u8], market: &Pubkey, outcome: u8) -> Vec<u8> {
+    let mut k = SigningKeyStandard::decode(sk).expect("signing key");
+    let mut sig = vec![0u8; signature_size(k.get_logn())];
+    k.sign(&mut OsRng, &DOMAIN_NONE, &HASH_ID_RAW, &resolve_digest(market, outcome), &mut sig);
+    sig
+}
+
+impl Ctx {
+    fn resolver_ix(&self, name: &str, oracle: &Pubkey, args: &[u8]) -> Instruction {
+        let key = pda(&[b"resolver", oracle.as_ref()]);
+        let mut data = disc(name).to_vec();
+        data.extend_from_slice(args);
+        let mut accounts = vec![AccountMeta::new(key, false), AccountMeta::new(*oracle, true)];
+        if name == "init_resolver_key" {
+            accounts.push(AccountMeta::new_readonly(system_program::ID, false));
+        }
+        Instruction { program_id: PROGRAM_ID, accounts, data }
+    }
+
+    /// init + write in two chunks + lock, signed by a fresh oracle keypair.
+    /// Returns (oracle, resolver account). Does not touch `self.resolver`.
+    pub fn register_resolver(&mut self, vk: &[u8]) -> (Keypair, Pubkey) {
+        let oracle = Keypair::new();
+        self.svm.airdrop(&oracle.pubkey(), 1_000_000_000).unwrap();
+        let o = oracle.pubkey();
+        let init = self.resolver_ix("init_resolver_key", &o, &[]);
+        self.send(&[init], &[&oracle]).expect("init_resolver_key");
+        for (off, chunk) in [(0usize, &vk[..450]), (450, &vk[450..])] {
+            let mut a = (off as u16).to_le_bytes().to_vec();
+            a.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+            a.extend_from_slice(chunk);
+            let w = self.resolver_ix("write_resolver_key", &o, &a);
+            self.send(&[w], &[&oracle]).expect("write_resolver_key");
+        }
+        let lock = self.resolver_ix("lock_resolver_key", &o, &[]);
+        self.send(&[lock], &[&oracle]).expect("lock_resolver_key");
+        (oracle, pda(&[b"resolver", o.as_ref()]))
+    }
+
+    pub fn resolve_ix(&self, market: &Pubkey, resolver: &Pubkey, outcome: u8, sig: &[u8]) -> Vec<Instruction> {
+        let mut data = disc("resolve").to_vec();
+        data.push(outcome);
+        data.extend_from_slice(&(sig.len() as u32).to_le_bytes());
+        data.extend_from_slice(sig);
+        vec![
+            ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
+            Instruction {
+                program_id: PROGRAM_ID,
+                accounts: vec![AccountMeta::new(*market, false), AccountMeta::new_readonly(*resolver, false)],
+                data,
+            },
+        ]
+    }
+}
+
+/// A market whose resolver is a real FN-DSA-512 key; returns (market, sk, resolver account).
+pub fn falcon_market(ctx: &mut Ctx, close_in: i64) -> (Pubkey, Vec<u8>, Pubkey) {
+    let (sk, vk) = falcon_keypair();
+    let (_oracle, r) = ctx.register_resolver(&vk);
+    ctx.resolver = r;
+    let m = create_market(ctx, close_in);
+    (m, sk, r)
+}
+
+#[test]
+fn resolve_with_valid_falcon_signature() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, T0 + 3_600);
+    let ixs = ctx.resolve_ix(&m, &r, 1, &sign_resolve(&sk, &m, 1));
+    let cu = ctx.send(&ixs, &[]).expect("resolve");
+    println!("resolve CU = {cu}");
+    assert!(cu < 1_400_000);
+    let v = ctx.market(&m);
+    assert_eq!((v.phase, v.outcome, v.resolved_ts), (1, 1, T0 + 3_600));
+}
+
+#[test]
+fn resolve_bad_signature() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, T0 + 3_600);
+    let mut sig = sign_resolve(&sk, &m, 1);
+    sig[300] ^= 1;
+    let ixs = ctx.resolve_ix(&m, &r, 1, &sig);
+    expect_err(ctx.send(&ixs, &[]), BAD_SIGNATURE);
+}
+
+#[test]
+fn resolve_wrong_outcome_signed() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, T0 + 3_600);
+    let ixs = ctx.resolve_ix(&m, &r, 0, &sign_resolve(&sk, &m, 1));
+    expect_err(ctx.send(&ixs, &[]), BAD_SIGNATURE);
+}
+
+#[test]
+fn resolve_before_close() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    let ixs = ctx.resolve_ix(&m, &r, 1, &sign_resolve(&sk, &m, 1));
+    expect_err(ctx.send(&ixs, &[]), BEFORE_CLOSE);
+}
+
+#[test]
+fn resolve_twice() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, T0 + 3_600);
+    let ixs = ctx.resolve_ix(&m, &r, 1, &sign_resolve(&sk, &m, 1));
+    ctx.send(&ixs, &[]).expect("first resolve");
+    let ixs = ctx.resolve_ix(&m, &r, 0, &sign_resolve(&sk, &m, 0));
+    expect_err(ctx.send(&ixs, &[]), ALREADY_RESOLVED);
+}
+
+#[test]
+fn resolve_outcome_out_of_range() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, T0 + 3_600);
+    let ixs = ctx.resolve_ix(&m, &r, 2, &sign_resolve(&sk, &m, 2));
+    expect_err(ctx.send(&ixs, &[]), BAD_OUTCOME);
+}
+
+#[test]
+fn resolve_after_deadline() {
+    let mut ctx = setup();
+    let (m, sk, r) = falcon_market(&mut ctx, 3_600);
+    warp(&mut ctx, T0 + 3_600 + 86_400 + 1);
+    let ixs = ctx.resolve_ix(&m, &r, 1, &sign_resolve(&sk, &m, 1));
+    expect_err(ctx.send(&ixs, &[]), PAST_DEADLINE);
+}
+
+#[test]
+fn resolve_with_other_resolver_account() {
+    let mut ctx = setup();
+    let (m, _sk, _r) = falcon_market(&mut ctx, 3_600);
+    // a different, valid, locked key signs a valid resolution for this market
+    let (sk2, vk2) = falcon_keypair();
+    let (_o2, r2) = ctx.register_resolver(&vk2);
+    warp(&mut ctx, T0 + 3_600);
+    let ixs = ctx.resolve_ix(&m, &r2, 1, &sign_resolve(&sk2, &m, 1));
+    expect_err(ctx.send(&ixs, &[]), WRONG_RESOLVER);
+}
+
+#[test]
+fn write_after_lock() {
+    let mut ctx = setup();
+    let (_sk, vk) = falcon_keypair();
+    let (oracle, _r) = ctx.register_resolver(&vk);
+    let mut a = 0u16.to_le_bytes().to_vec();
+    a.extend_from_slice(&1u32.to_le_bytes());
+    a.push(0);
+    let w = ctx.resolver_ix("write_resolver_key", &oracle.pubkey(), &a);
+    expect_err(ctx.send(&[w], &[&oracle]), KEY_LOCKED);
+}
+
+#[test]
+fn lock_refuses_malformed_key() {
+    let mut ctx = setup();
+    let oracle = Keypair::new();
+    ctx.svm.airdrop(&oracle.pubkey(), 1_000_000_000).unwrap();
+    let o = oracle.pubkey();
+    let init = ctx.resolver_ix("init_resolver_key", &o, &[]);
+    ctx.send(&[init], &[&oracle]).unwrap();
+    // nothing written: an all-zero key does not decode
+    let lock = ctx.resolver_ix("lock_resolver_key", &o, &[]);
+    expect_err(ctx.send(&[lock], &[&oracle]), BAD_SIGNATURE);
 }
