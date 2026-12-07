@@ -35,7 +35,7 @@ async function call(method, path, body) {
 const real = {
   health: () => call("GET", "/api/health"),
   markets: () => call("GET", "/api/markets"),
-  bet: (market, commitment) => call("POST", `/api/market/${market}/bet`, { commitment }),
+  bet: (market, commitment, mode = "fast") => call("POST", `/api/market/${market}/bet`, { commitment, mode }),
   job: (id) => call("GET", `/api/jobs/${id}`),
   ticket: (market, c) => call("GET", `/api/tickets/${c}?market=${market}`),
   destination: (owner) => call("POST", "/api/destination", { owner }),
@@ -81,13 +81,22 @@ function mockNode() {
   return {
     health: async () => ({ ok: true, unspent_notes: 12, relayer_sol: 6.2, queue: 0 }),
     markets: async () => [open, ...past],
-    bet: async (_m, commitment) => {
+    bet: async (_m, commitment, mode = "fast") => {
       const id = Math.random().toString(16).slice(2);
-      jobs[id] = { t0: Date.now(), commitment };
+      jobs[id] = { t0: Date.now(), commitment, fast: mode === "fast" };
       return { job: id, position: 0 };
     },
     job: async (id) => {
       const s = (Date.now() - jobs[id].t0) / 1000;
+      if (jobs[id].fast) {
+        const stage = s < 2.6 ? "sealing" : "done";
+        if (stage === "done" && !jobs[id].counted) {
+          jobs[id].counted = true;
+          open.sealed_count += 1;
+          open.pot += 980300;
+        }
+        return { stage, landed: stage === "done" ? 1 : 0, total: 1, position: 0, signature: stage === "done" ? "2ZXZB4LEyh3ohnCExqdb5imTvbhcs6PExctVYJekhH2EtxxizABt7t6jGT3aLd3hes78BVSqaMZy5mbPkxRh7P25" : null };
+      }
       const landed = Math.min(213, Math.max(0, Math.floor((s - 3) * 12)));
       const stage = s < 1.5 ? "opening" : s < 3 ? "proving" : landed < 213 ? "verifying" : s < 22 ? "sealing" : "done";
       if (stage === "done" && !jobs[id].counted) {

@@ -42,6 +42,9 @@ struct Job {
     landed: usize,
     total: usize,
     error: Option<String>,
+    /// The one transaction of a fast bet, once it landed.
+    signature: Option<String>,
+    fast: bool,
 }
 
 struct Node {
@@ -128,7 +131,7 @@ fn markets(node: &Node) -> Reply {
     (code, v)
 }
 
-fn queue_bet(node: &Node, pk: &str, body: &Value) -> Reply {
+fn queue_bet(node: &Arc<Node>, pk: &str, body: &Value) -> Reply {
     let c = match field(body, "commitment", |s| is_hex(s, 32)) {
         Ok(c) => c.to_lowercase(),
         Err(r) => return r,
@@ -141,6 +144,27 @@ fn queue_bet(node: &Node, pk: &str, body: &Value) -> Reply {
         return (409, json!({"error": "this market is closed for bets"}));
     }
     let close_ts = m["close_ts"].as_i64().unwrap_or(0);
+    // "fast" (default): one transaction, starts now. "max": the STARK path, queued.
+    let fast = match body["mode"].as_str() {
+        None | Some("fast") => true,
+        Some("max") => false,
+        Some(_) => return (400, json!({"error": "mode must be \"fast\" or \"max\""})),
+    };
+    if fast {
+        if now() + 30 > close_ts {
+            return (409, json!({"error": "too late to bet on this market; bet on the next one", "close_ts": close_ts}));
+        }
+        let mut jobs = node.jobs.lock().unwrap();
+        if jobs.values().any(|j| j.commitment == c && j.error.is_none()) {
+            return (409, json!({"error": "this commitment is already placed"}));
+        }
+        let id = format!("{:016x}", rand_u64());
+        jobs.insert(id.clone(), Job { market: pk.into(), commitment: c, stage: "opening".into(), fast: true, ..Default::default() });
+        drop(jobs);
+        let (n, job) = (node.clone(), id.clone());
+        std::thread::spawn(move || run_job(&n, &job, true));
+        return (200, json!({ "job": id, "position": 0, "mode": "fast" }));
+    }
     let mut q = node.queue.lock().unwrap();
     let mut jobs = node.jobs.lock().unwrap();
     if jobs.values().any(|j| j.commitment == c && j.error.is_none()) {
@@ -172,11 +196,21 @@ fn worker(node: Arc<Node>) {
             }
             q.pop_front().unwrap()
         };
-        let job = node.jobs.lock().unwrap()[&id].clone();
-        let set = |f: &dyn Fn(&mut Job)| f(node.jobs.lock().unwrap().get_mut(&id).unwrap());
+        run_job(&node, &id, false);
+    }
+}
+
+/// Runs one `vsm bet` for a job and mirrors its progress lines into the job.
+fn run_job(node: &Node, id: &str, fast: bool) {
+    let job = node.jobs.lock().unwrap()[id].clone();
+        let set = |f: &dyn Fn(&mut Job)| f(node.jobs.lock().unwrap().get_mut(id).unwrap());
         set(&|j| j.stage = "opening".into());
+        let mut args = vec!["bet", "--market", &job.market, "--commitment", &job.commitment, "--progress-json"];
+        if fast {
+            args.push("--fast");
+        }
         let child = Command::new(&node.vsm)
-            .args(["bet", "--market", &job.market, "--commitment", &job.commitment, "--progress-json"])
+            .args(&args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();
@@ -184,7 +218,7 @@ fn worker(node: Arc<Node>) {
             Ok(c) => c,
             Err(e) => {
                 set(&|j| (j.stage, j.error) = ("failed".into(), Some(format!("run vsm: {e}"))));
-                continue;
+                return;
             }
         };
         let stderr = child.stderr.take().unwrap();
@@ -197,8 +231,12 @@ fn worker(node: Arc<Node>) {
             let Ok(p) = serde_json::from_str::<Value>(&line) else { continue };
             let stage = p["stage"].as_str().unwrap_or("").to_string();
             let (landed, total) = (p["landed"].as_u64().unwrap_or(0) as usize, p["total"].as_u64().unwrap_or(0) as usize);
+            let sig = p["signature"].as_str().map(String::from);
             set(&|j| {
                 j.stage = stage.clone();
+                if sig.is_some() {
+                    j.signature = sig.clone();
+                }
                 if total > 0 {
                     (j.landed, j.total) = (landed, total);
                 }
@@ -210,7 +248,6 @@ fn worker(node: Arc<Node>) {
             set(&|j| (j.stage, j.error) = ("failed".into(), Some(last.clone())));
         }
         node.markets_cache.lock().unwrap().take();
-    }
 }
 
 /// Lock order everywhere: `queue` before `jobs`.
@@ -223,7 +260,8 @@ fn job_view(node: &Node, id: &str) -> Reply {
         200,
         json!({
             "stage": j.stage, "landed": j.landed, "total": j.total, "error": j.error,
-            "commitment": j.commitment, "market": j.market,
+            "commitment": j.commitment, "market": j.market, "signature": j.signature,
+            "mode": if j.fast { "fast" } else { "max" },
             "position": position.map(|p| p + usize::from(running)),
         }),
     )

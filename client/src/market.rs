@@ -217,6 +217,27 @@ pub fn open_ticket_ix(payer: &Pubkey, market: &Pubkey, mint: &Pubkey, c: &[u8; 3
     )
 }
 
+/// The fast path: a sealed bet in one transaction (programs/vineland-market
+/// `bet_direct`). `funder` owns `funding`, a token account of the market's mint.
+pub fn bet_direct_ix(payer: &Pubkey, market: &Pubkey, mint: &Pubkey, c: &[u8; 32], funding: &Pubkey, funder: &Pubkey) -> Instruction {
+    let mut d = disc("bet_direct").to_vec();
+    d.extend_from_slice(c);
+    ix(
+        d,
+        vec![
+            AccountMeta::new(*market, false),
+            AccountMeta::new(ticket_address(market, c), false),
+            AccountMeta::new(pot_address(market), false),
+            AccountMeta::new(*funding, false),
+            AccountMeta::new_readonly(*mint, false),
+            AccountMeta::new_readonly(*funder, true),
+            AccountMeta::new(*payer, true),
+            AccountMeta::new_readonly(spl_token::id(), false),
+            AccountMeta::new_readonly(system_program::ID, false),
+        ],
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn seal_ticket_ix(
     payer: &Pubkey,

@@ -1,6 +1,6 @@
 // The signature moment: one tick per verification transaction that lands on
 // Solana, then the ring closes into a sealed disc.
-export default function SealRing({ landed = 0, total = 213, sealed = false, size = 168 }) {
+export default function SealRing({ landed = 0, total = 213, sealed = false, size = 168, counter = true }) {
   const r = 70;
   const c = 2 * Math.PI * r;
   const p = total ? Math.min(1, landed / total) : 0;
@@ -23,7 +23,7 @@ export default function SealRing({ landed = 0, total = 213, sealed = false, size
           <path d="M-8 -4 v-6 a8 8 0 0 1 16 0 v6" />
         </g>
       </svg>
-      {!sealed && (
+      {!sealed && counter && (
         <div className="seal__count">
           <span className="num">{landed}</span>
           <span className="seal__of">of {total}</span>

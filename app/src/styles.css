@@ -737,3 +737,115 @@ p {
     scroll-behavior: auto;
   }
 }
+
+/* ---- privacy modes ------------------------------------------------------ */
+.modes {
+  margin: 14px auto 0;
+  max-width: 560px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.mode {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 14px 16px;
+  border: 1px solid var(--hair);
+  border-radius: 14px;
+  background: var(--canvas);
+  font: inherit;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.mode:hover:not(:disabled) {
+  border-color: #86868b;
+}
+.mode.is-on {
+  border-color: var(--action);
+  box-shadow: 0 0 0 1px var(--action);
+}
+.mode__name {
+  font-size: 15px;
+  font-weight: 600;
+}
+.mode__time {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.mode__detail {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ink-2);
+  line-height: 1.35;
+}
+.hero__q--brand {
+  max-width: 13ch;
+}
+
+/* ---- how it works ------------------------------------------------------- */
+.steps {
+  list-style: none;
+  margin: 64px 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 48px;
+}
+.steps__n {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+}
+.steps h3 {
+  margin-top: 16px;
+  font-size: 24px;
+  font-weight: 600;
+}
+.steps p {
+  margin-top: 8px;
+  font-size: 17px;
+  color: var(--ink-2);
+}
+
+/* ---- wallet ------------------------------------------------------------- */
+.wallet {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--band);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.wallet--connect {
+  background: var(--action);
+  color: #fff;
+}
+.wallet--connect:hover {
+  background: var(--action-hover);
+}
+
+@media (max-width: 734px) {
+  .modes,
+  .steps {
+    grid-template-columns: 1fr;
+  }
+  .steps {
+    gap: 36px;
+    margin-top: 40px;
+  }
+  .nav__links .net {
+    display: none;
+  }
+}

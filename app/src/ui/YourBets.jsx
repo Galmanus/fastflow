@@ -3,6 +3,7 @@ import { falcon } from "../falcon.js";
 import { node } from "../node.js";
 import { load, upsert, backup } from "../tickets.js";
 import { b58decode } from "../chain.js";
+import { connect, current } from "../wallet.js";
 import { clock, pubkeyHex, short, tx } from "../market.js";
 
 // What a ticket means to its owner right now. The program's rules
@@ -20,11 +21,10 @@ function phase(t, m, now) {
   return now < m.reveal_end_ts ? "won" : "expired";
 }
 
+// Winnings go to the connected wallet (Solflare first), or one the user connects now.
 async function walletAddress() {
-  const p = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null) || window.solflare;
-  if (!p) return null;
-  const r = await p.connect();
-  return (r?.publicKey || p.publicKey).toString();
+  const w = current() || (await connect());
+  return w?.address || null;
 }
 
 function Ticket({ t, m, now, refresh }) {
@@ -83,14 +83,14 @@ function Ticket({ t, m, now, refresh }) {
   })();
 
   const line = {
-    sealing: "Sealing. This takes a few minutes.",
+    sealing: t.mode === "fast" ? "Sealing." : "Sealing. Untraceable bets take a few minutes.",
     sealed: m ? `Sealed. Resolves in ${clock(m.close_ts - now)}.` : "Sealed.",
-    awaiting: "Sealed. Waiting for the oracle's signed price.",
+    awaiting: "Sealed. Checking the price.",
     won: `You won. Collect within ${clock(m?.reveal_end_ts - now)}.`,
-    collected: `Collected. Paid to ${short(t.owner)} in ${clock(m?.reveal_end_ts - now)}.`,
+    collected: `Collected. Arrives in ${short(t.owner)} in ${clock(m?.reveal_end_ts - now)}.`,
     claimable: "Paying out now.",
     paid: `Paid to ${short(t.owner)}.`,
-    lost: "Lost. Your side was never revealed, and never will be.",
+    lost: "Not this time. Your side stays sealed forever.",
     expired: "Won, but the window to collect has closed.",
   }[p];
 
@@ -99,11 +99,12 @@ function Ticket({ t, m, now, refresh }) {
       <div className="ticket__main">
         <p className="ticket__q">{t.question}</p>
         <p className="ticket__line">
-          You chose <strong>{t.side === "yes" ? "Yes" : "No"}</strong>. {line}
+          You picked <strong>{t.side === "yes" ? "Yes" : "No"}</strong>. {line}
         </p>
         {err && <p className="ticket__err">{err}</p>}
-        {(t.reveal_tx || t.claim_tx) && (
+        {(t.bet_tx || t.reveal_tx || t.claim_tx) && (
           <p className="ticket__links">
+            {t.bet_tx && <a href={tx(t.bet_tx)} target="_blank" rel="noreferrer">Bet on Solana</a>}
             {t.reveal_tx && <a href={tx(t.reveal_tx)} target="_blank" rel="noreferrer">Reveal on Solana</a>}
             {t.claim_tx && <a href={tx(t.claim_tx)} target="_blank" rel="noreferrer">Payout on Solana</a>}
           </p>
@@ -111,7 +112,7 @@ function Ticket({ t, m, now, refresh }) {
       </div>
       {p === "won" && !asking && (
         <button className="cta cta--small" disabled={busy} onClick={useWallet}>
-          {busy ? "Collecting" : "Collect"}
+          {busy ? "Collecting" : current() ? `Collect to ${short(current().address)}` : "Collect to Solflare"}
         </button>
       )}
       {p === "won" && asking && (

@@ -4,7 +4,7 @@
 //!   vsm add-members --n N                           N more deposited notes in the same pool
 //!   vsm resolver                                    FN-DSA-512 resolver key for this program (key reused from disk)
 //!   vsm create --question <q> (--close-in <min> | --close-at <unix>) [--deadline-in <min>] [--window <min>] [--price-open <P>]
-//!   vsm bet --market <pk> (--side yes|no | --commitment <C>) [--progress-json]
+//!   vsm bet --market <pk> (--side yes|no | --commitment <C>) [--fast] [--progress-json]
 //!   vsm resolve --market <pk> --outcome yes|no [--price-close <x>] [--source <s>]
 //!   vsm reveal --market <pk> [--ticket <C> | --commitment <C> --side yes|no --salt <hex> --key-hash <hex>]
 //!   vsm destination --owner <wallet>                the owner's token account of the pool mint (created if missing)
@@ -236,7 +236,11 @@ fn main() {
                 (None, Some(c)) => Bet::Relay(h32(&c, "commitment")),
                 _ => die("exactly one of --side or --commitment"),
             };
-            bet(&market(), how, flag(&a, "--progress-json"))
+            if flag(&a, "--fast") {
+                bet_fast(&market(), how, flag(&a, "--progress-json"))
+            } else {
+                bet(&market(), how, flag(&a, "--progress-json"))
+            }
         }
         "resolve" => resolve(&market(), side_arg(&need(&a, "--outcome")), arg(&a, "--price-close").map(|p| p.parse().unwrap())),
         "reveal" => match arg(&a, "--commitment") {
@@ -437,29 +441,10 @@ enum Bet {
     Relay([u8; 32]),
 }
 
-/// One sealed bet: open the ticket, prove on this machine (bound to the
-/// ticket's escrow), verify on Solana, withdraw + seal in one transaction.
-fn bet(market: &Pubkey, how: Bet, json: bool) {
-    // One bet at a time per machine: one note each, and one verifier buffer of relayer rent.
-    let _bet = file_lock("bet.lock");
-    let r = rpc();
-    let s = load();
-    let relayer = key(&s.relayer);
-    let pool = pkey(&s.pool);
-    let mint = pkey(&s.mint);
-    let treasury = pkey(&s.treasury);
-    let m = market_state(&r, market);
-    if m.phase != 0 || now() >= m.close_ts {
-        progress(json, "failed", 0, 0);
-        die("this market is closed for bets");
-    }
-    let Some(mi) = s.members.iter().position(|m| !m.spent) else {
-        progress(json, "failed", 0, 0);
-        die("no unspent note left: run `vsm add-members`");
-    };
-
-    progress(json, "opening", 0, 0);
-    let c = match how {
+/// The ticket commitment: made here (and its secrets stored) for a local
+/// bettor, or taken as given from a browser bettor.
+fn new_commitment(r: &Rpc, market: &Pubkey, how: Bet, json: bool) -> [u8; 32] {
+    match how {
         Bet::Local(side) => {
             let (sk, vk) = mk::falcon_keygen();
             let kh = mk::key_hash(&vk);
@@ -489,7 +474,62 @@ fn bet(market: &Pubkey, how: Bet, json: bool) {
             }
             c
         }
+    }
+}
+
+/// The fast path: one transaction. The operator mints this ticket's play
+/// money to the relayer and the program moves it into the pot, sealed under
+/// the commitment. No STARK, so the funding wallet (the relayer's) is visible;
+/// the side is not, and the payout still needs the bettor's Falcon signature.
+fn bet_fast(market: &Pubkey, how: Bet, json: bool) {
+    let r = rpc();
+    let s = load();
+    let relayer = key(&s.relayer);
+    let operator = key(&s.operator);
+    let mint = pkey(&s.mint);
+    let m = market_state(&r, market);
+    if m.phase != 0 || now() >= m.close_ts {
+        progress(json, "failed", 0, 0);
+        die("this market is closed for bets");
+    }
+    progress(json, "opening", 0, 0);
+    let c = new_commitment(&r, market, how, json);
+    let funding = destination(&r, &s, &relayer.pubkey());
+    let ixs = [
+        spl_token::instruction::mint_to(&spl_token::id(), &mint, &funding, &operator.pubkey(), &[], m.ticket_amount).unwrap(),
+        mk::bet_direct_ix(&relayer.pubkey(), market, &mint, &c, &funding, &relayer.pubkey()),
+    ];
+    progress(json, "sealing", 0, 1);
+    let sig = land(&r, "sealed bet (one transaction)", &ixs, &relayer, &[&operator]);
+    if json {
+        println!("{}", serde_json::json!({"stage": "done", "landed": 1, "total": 1, "signature": sig.to_string()}));
+    }
+    println!("ticket {}", hex::encode(c));
+}
+
+/// One sealed bet: open the ticket, prove on this machine (bound to the
+/// ticket's escrow), verify on Solana, withdraw + seal in one transaction.
+fn bet(market: &Pubkey, how: Bet, json: bool) {
+    // One bet at a time per machine: one note each, and one verifier buffer of relayer rent.
+    let _bet = file_lock("bet.lock");
+    let r = rpc();
+    let s = load();
+    let relayer = key(&s.relayer);
+    let pool = pkey(&s.pool);
+    let mint = pkey(&s.mint);
+    let treasury = pkey(&s.treasury);
+    let m = market_state(&r, market);
+    if m.phase != 0 || now() >= m.close_ts {
+        progress(json, "failed", 0, 0);
+        die("this market is closed for bets");
+    }
+    let Some(mi) = s.members.iter().position(|m| !m.spent) else {
+        progress(json, "failed", 0, 0);
+        die("no unspent note left: run `vsm add-members`");
     };
+
+    progress(json, "opening", 0, 0);
+    let c = new_commitment(&r, market, how, json);
     land(&r, "open ticket (commitment on chain)", &[mk::open_ticket_ix(&relayer.pubkey(), market, &mint, &c)], &relayer, &[]);
 
     progress(json, "proving", 0, 0);
@@ -847,10 +887,24 @@ fn sol_usd() -> Result<(f64, &'static str), String> {
     let get = |url: &str| -> Result<serde_json::Value, String> {
         http.get(url).send().and_then(|r| r.error_for_status()).and_then(|r| r.json()).map_err(|e| e.to_string())
     };
-    let cg = get("https://api.coingecko.com/api/v3/simple/price?ids=solana&vs_currencies=usd")
-        .and_then(|v| v["solana"]["usd"].as_f64().ok_or_else(|| "no solana.usd".to_string()));
+    // CoinGecko Pro (Analyst plan) when its key is on this machine, outside the
+    // repo: ~/.vineland/devnet/sealed/coingecko.key. Public endpoint otherwise.
+    let pro_key = std::fs::read_to_string(dir().join("coingecko.key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let url = "simple/price?ids=solana&vs_currencies=usd&precision=2";
+    let cg = match &pro_key {
+        Some(k) => http
+            .get(format!("https://pro-api.coingecko.com/api/v3/{url}"))
+            .header("x-cg-pro-api-key", k)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.json::<serde_json::Value>())
+            .map_err(|e| e.to_string()),
+        None => get(&format!("https://api.coingecko.com/api/v3/{url}")),
+    }
+    .and_then(|v| v["solana"]["usd"].as_f64().ok_or_else(|| "no solana.usd".to_string()));
+    let source = if pro_key.is_some() { "coingecko-pro" } else { "coingecko" };
     match cg {
-        Ok(p) => Ok((p, "coingecko")),
+        Ok(p) => Ok((p, source)),
         Err(e1) => get("https://api.binance.com/api/v3/ticker/price?symbol=SOLUSDT")
             .and_then(|v| v["price"].as_str().and_then(|p| p.parse().ok()).ok_or_else(|| "no price".to_string()))
             .map(|p| (p, "binance"))

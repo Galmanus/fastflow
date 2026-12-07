@@ -6,6 +6,9 @@ import BetSheet from "./ui/BetSheet.jsx";
 import YourBets from "./ui/YourBets.jsx";
 import PastHours from "./ui/PastHours.jsx";
 import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
+import HowItWorks from "./ui/HowItWorks.jsx";
+import { connect, disconnect, useWallet } from "./wallet.js";
+import { short } from "./market.js";
 
 // The market the recorded bet was sealed into (devnet, 7 Dec 2026), for the replay.
 const RECORDED = { market: "11111111111111111111111111111111", question: "The whale's bet in the copy-bot run" };
@@ -15,6 +18,7 @@ export default function App() {
   const [status, setStatus] = useState("loading");
   const [betting, setBetting] = useState(null);
   const [tick, setTick] = useState(0);
+  const wallet = useWallet();
 
   const poll = useCallback(async () => {
     try {
@@ -45,9 +49,18 @@ export default function App() {
           </a>
           <div className="nav__links">
             {mine && <a href="#your-bets">Your bets</a>}
+            <a href="#how">How it works</a>
             <a href="#copy-bots">Why sealed</a>
-            <a href="#post-quantum">Falcon</a>
-            <span className={`net net--${status}`}>{status === "live" ? "Devnet, live" : status === "offline" ? "Devnet, paused" : "Devnet"}</span>
+            <span className={`net net--${status}`}>{status === "live" ? "Live" : status === "offline" ? "Offline" : ""}</span>
+            {wallet ? (
+              <button className="wallet" onClick={disconnect} title="Disconnect">
+                {short(wallet.address)}
+              </button>
+            ) : (
+              <button className="wallet wallet--connect" onClick={() => connect().catch(() => {})}>
+                Connect Solflare
+              </button>
+            )}
           </div>
         </div>
       </nav>
@@ -56,10 +69,11 @@ export default function App() {
         <Hero
           market={current}
           status={status}
-          onSeal={(side) => setBetting({ market: current, side })}
+          onSeal={(side, mode) => setBetting({ market: current, side, mode })}
           onReplay={() => setBetting({ market: RECORDED, side: "yes", replay: true })}
         />
         <YourBets markets={markets} tick={tick} />
+        <HowItWorks />
         <CopyBot />
         <PostQuantum />
         <PastHours markets={markets} />
@@ -68,12 +82,14 @@ export default function App() {
       <footer className="foot">
         <div className="wrap">
           <p>
-            Sealed runs on Solana devnet with test dollars. A bet is a withdrawal from the Vineland privacy layer,
-            proven with a post-quantum STARK and verified on Solana, into a ticket that carries only a commitment.
+            Sealed runs on Solana's test network with play money. Prices from CoinGecko. Sealed bets carry only a
+            commitment; payouts and results are signed with FN-DSA-512 (Falcon), pre-FIPS 206 implementation, and
+            verified by the Solana program. Untraceable bets go through the Vineland privacy layer with a STARK proof
+            verified on Solana.
           </p>
           <p>
-            New in this hackathon: the market program, Falcon signatures for the bettor and the oracle, hourly markets
-            with a signed CoinGecko price, and the copy-bot run.
+            New in this hackathon: the market program, Falcon signatures for bettors and the oracle, one-transaction
+            sealed bets, hourly markets and the copy-bot run.
           </p>
         </div>
       </footer>
@@ -82,6 +98,7 @@ export default function App() {
         <BetSheet
           market={betting.market}
           side={betting.side}
+          mode={betting.mode}
           replay={betting.replay}
           onClose={() => {
             setBetting(null);
