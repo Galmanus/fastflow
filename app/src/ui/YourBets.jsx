@@ -84,7 +84,7 @@ function Ticket({ t, m, now, refresh }) {
 
   const line = {
     sealing: "Sealing. This takes a few minutes.",
-    sealed: m ? `Sealed. Resolves in ${clock(m.close_ts + 60 - now)}.` : "Sealed.",
+    sealed: m ? `Sealed. Resolves in ${clock(m.close_ts - now)}.` : "Sealed.",
     awaiting: "Sealed. Waiting for the oracle's signed price.",
     won: `You won. Collect within ${clock(m?.reveal_end_ts - now)}.`,
     collected: `Collected. Paid to ${short(t.owner)} in ${clock(m?.reveal_end_ts - now)}.`,

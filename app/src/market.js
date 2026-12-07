@@ -7,8 +7,9 @@ export const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "
 export const pubkeyHex = (pk) => hex(b58decode(pk));
 
 export function resolvesAt(m) {
-  // Markets close one minute before the price is read on the hour.
-  return m.close_ts + 60;
+  // The oracle closes each market at the top of the hour and reads the price
+  // right then (client/src/bin/vsm.rs next_close, oracle_tick).
+  return m.close_ts;
 }
 
 export function headline(m) {
