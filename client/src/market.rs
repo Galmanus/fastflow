@@ -34,7 +34,7 @@ pub const PAYOUT_CU: u32 = 1_400_000;
 fn disc(name: &str) -> [u8; 8] {
     Sha256::digest(format!("global:{name}").as_bytes())[..8].try_into().unwrap()
 }
-fn account_disc(name: &str) -> [u8; 8] {
+pub fn account_disc(name: &str) -> [u8; 8] {
     Sha256::digest(format!("account:{name}").as_bytes())[..8].try_into().unwrap()
 }
 fn pda(seeds: &[&[u8]]) -> Pubkey {

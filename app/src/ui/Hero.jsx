@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { clock, dollars, headline } from "../market.js";
 import { sealRun } from "../run.js";
+import PriceChart from "./PriceChart.jsx";
 
 function useNow() {
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -51,7 +52,7 @@ export default function Hero({ market, status, onSeal, onReplay }) {
         {closed ? "This hour is closed" : <>Closes in <span className="num">{clock(left)}</span></>}
       </p>
       <h1 className="hero__q">{headline(market)}</h1>
-      <p className="hero__lede">Your bet stays private until the hour ends. No one can see it, copy it or trade against it.</p>
+      {market.price_open != null && <PriceChart market={market} />}
 
       <div className="choice" role="radiogroup" aria-label="Your side">
         {["yes", "no"].map((s) => (
@@ -89,8 +90,9 @@ export default function Hero({ market, status, onSeal, onReplay }) {
         {side ? "Place sealed bet" : "Pick Yes or No"}
       </button>
       <p className="hero__fine">
-        <span className="num">{dollars(market.ticket_amount)}</span> per bet, in play money on Solana's test network. No
-        wallet needed to bet.
+        Your bet stays private until the hour ends: nobody can see it, copy it or trade against it.{" "}
+        <span className="num">{dollars(market.ticket_amount)}</span> per bet in play money on Solana's test network. No
+        wallet needed.
       </p>
 
       <dl className="facts">

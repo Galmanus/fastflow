@@ -56,6 +56,8 @@ struct Node {
     queue: Mutex<VecDeque<String>>,
     wake: Condvar,
     markets_cache: Mutex<Option<(Instant, Value)>>,
+    /// Read-only views (price, price history, ticket lists), keyed by request.
+    cache: Mutex<HashMap<String, (Instant, Value)>>,
 }
 
 type Reply = (u16, Value);
@@ -129,6 +131,34 @@ fn markets(node: &Node) -> Reply {
         *node.markets_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
     }
     (code, v)
+}
+
+/// A successful reply for `key`, reused for `ttl`; errors are never cached.
+fn cached(node: &Node, key: String, ttl: Duration, f: impl FnOnce() -> Reply) -> Reply {
+    if let Some((at, v)) = node.cache.lock().unwrap().get(&key) {
+        if at.elapsed() < ttl {
+            return (200, v.clone());
+        }
+    }
+    let (code, v) = f();
+    if code == 200 {
+        let mut c = node.cache.lock().unwrap();
+        c.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
+        c.insert(key, (Instant::now(), v.clone()));
+    }
+    (code, v)
+}
+
+fn price_history(node: &Node, from: Option<String>, to: Option<String>) -> Reply {
+    let (Some(from), Some(to)) = (from.and_then(|f| f.parse::<i64>().ok()), to.and_then(|t| t.parse::<i64>().ok())) else {
+        return (400, json!({"error": "?from=<unix>&to=<unix> required"}));
+    };
+    if from <= 0 || from >= to || to - from > 7200 {
+        return (400, json!({"error": "need 0 < from < to and a window of at most 7200 s"}));
+    }
+    cached(node, format!("hist:{}:{}", from / 60, to / 60), Duration::from_secs(60), || {
+        vsm_json(node, &["price-history", "--from", &from.to_string(), "--to", &to.to_string()])
+    })
 }
 
 fn queue_bet(node: &Arc<Node>, pk: &str, body: &Value) -> Reply {
@@ -400,6 +430,11 @@ fn handle(node: Arc<Node>, mut req: Request) {
     let reply = match (req.method(), parts.as_slice()) {
         (Method::Get, ["health"]) => health(&node),
         (Method::Get, ["markets"]) => markets(&node),
+        (Method::Get, ["price"]) => cached(&node, "price".into(), Duration::from_secs(15), || vsm_json(&node, &["price"])),
+        (Method::Get, ["price", "history"]) => price_history(&node, q("from"), q("to")),
+        (Method::Get, ["market", pk, "tickets"]) if is_pubkey(pk) => {
+            cached(&node, format!("tickets:{pk}"), Duration::from_secs(5), || vsm_json(&node, &["tickets", "--market", pk]))
+        }
         (Method::Get, ["market", pk]) if is_pubkey(pk) => vsm_json(&node, &["status", "--market", pk, "--json", "--public"]),
         (Method::Post, ["market", pk, "bet"]) if is_pubkey(pk) => queue_bet(&node, pk, &body),
         (Method::Get, ["jobs", id]) => job_view(&node, id),
@@ -430,6 +465,7 @@ fn main() {
         queue: Mutex::new(VecDeque::new()),
         wake: Condvar::new(),
         markets_cache: Mutex::new(None),
+        cache: Mutex::new(HashMap::new()),
     });
     assert!(node.vsm.is_file(), "vsm binary not found next to vsm-node: {}", node.vsm.display());
     let server = Server::http(&bind).unwrap_or_else(|e| panic!("bind {bind}: {e}"));

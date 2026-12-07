@@ -849,3 +849,158 @@ p {
     display: none;
   }
 }
+
+/* ---- live price chart: the hour against the target ---------------------- */
+.chart {
+  --up: #1aa34a;
+  --down: #e3342f;
+  margin: 40px auto 0;
+  max-width: 980px;
+  color: var(--ink);
+  text-align: left;
+}
+.chart--up {
+  color: var(--up);
+}
+.chart--down {
+  color: var(--down);
+}
+.chart__read {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+.chart__label {
+  font-size: 14px;
+  color: var(--ink-2);
+}
+.chart__price {
+  font-size: 48px;
+  line-height: 1.05;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+.chart__diff {
+  font-size: 17px;
+  font-weight: 500;
+}
+.chart svg {
+  display: block;
+  width: 100%;
+  height: 260px;
+  overflow: visible;
+}
+.chart__line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.chart__target {
+  stroke: var(--ink-2);
+  stroke-width: 1;
+  stroke-dasharray: 4 5;
+  vector-effect: non-scaling-stroke;
+}
+.chart__dot {
+  fill: currentColor;
+}
+.chart__pulse {
+  fill: currentColor;
+  opacity: 0.25;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulse 2s var(--spring) infinite;
+}
+@keyframes pulse {
+  0% {
+    transform: scale(0.4);
+    opacity: 0.4;
+  }
+  100% {
+    transform: scale(1.6);
+    opacity: 0;
+  }
+}
+.chart__axis {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+/* ---- sealed wall -------------------------------------------------------- */
+.wall {
+  list-style: none;
+  margin: 56px auto 0;
+  padding: 0;
+  max-width: 860px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+.seal-chip {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-rows: auto auto;
+  column-gap: 12px;
+  align-items: center;
+  padding: 14px 16px;
+  background: var(--canvas);
+  border-radius: 14px;
+  animation: rise 0.5s var(--spring);
+}
+.seal-chip__disc {
+  grid-row: span 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+.seal-chip__disc rect {
+  fill: #fff;
+}
+.seal-chip__disc path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.seal-chip__hash {
+  font-size: 15px;
+  font-weight: 600;
+}
+.seal-chip__side {
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.seal-chip__when {
+  grid-row: span 2;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.wall__empty {
+  margin-top: 40px;
+  text-align: center;
+  color: var(--ink-2);
+}
+
+@media (max-width: 734px) {
+  .chart__price {
+    font-size: 40px;
+  }
+  .chart svg {
+    height: 180px;
+  }
+}
+.hero__fine {
+  max-width: 60ch;
+  margin-left: auto;
+  margin-right: auto;
+}

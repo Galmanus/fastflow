@@ -14,6 +14,8 @@
 //!   vsm status --market <pk> [--json] [--public]
 //!   vsm markets                                     every v2 market made here, public view (JSON)
 //!   vsm ticket --market <pk> --commitment <C>       {state, key_hash} read from chain (JSON)
+//!   vsm tickets --market <pk>                       every ticket of a market, newest first (JSON)
+//!   vsm price | vsm price-history --from <unix> --to <unix>   SOL/USD (JSON)
 //!   vsm oracle [--once]                             hourly SOL/USD markets: create, resolve with Falcon, pay local winners
 //!   vsm close-buffer --buffer <pk>                  rent back from a bet interrupted mid-verification
 //!
@@ -274,10 +276,16 @@ fn main() {
         "status" => status(&market(), flag(&a, "--json"), flag(&a, "--public")),
         "markets" => markets(),
         "ticket" => ticket(&market(), &h32(&need(&a, "--commitment"), "commitment")),
+        "tickets" => tickets(&market()),
+        "price" => price(),
+        "price-history" => price_history(
+            need(&a, "--from").parse().unwrap_or_else(|_| die("--from must be unix seconds")),
+            need(&a, "--to").parse().unwrap_or_else(|_| die("--to must be unix seconds")),
+        ),
         "oracle" => oracle(flag(&a, "--once")),
         "close-buffer" => close_buffer(&pkey(&need(&a, "--buffer"))),
         _ => {
-            eprintln!("{}", include_str!("vsm.rs").lines().skip(2).take(17).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
+            eprintln!("{}", include_str!("vsm.rs").lines().skip(2).take(19).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
             std::process::exit(if cmd == "help" { 0 } else { 2 })
         }
     }
@@ -880,6 +888,104 @@ fn ticket(market: &Pubkey, c: &[u8; 32]) {
         None => serde_json::json!({"state": "none", "key_hash": null}),
     };
     println!("{v}");
+}
+
+/// Every ticket of `market` (one getProgramAccounts, memcmp on the market at
+/// offset 8), with the transaction that created it. Creation times are cached
+/// for good in ticket-times.json, so each ticket costs one signature lookup ever.
+/// The side is never on chain: the program checks a reveal against the
+/// commitment and keeps only the state, so `side` is always null.
+fn tickets(market: &Pubkey) {
+    use solana_client::rpc_client::GetConfirmedSignaturesForAddress2Config;
+    use solana_client::rpc_config::{RpcAccountInfoConfig, RpcProgramAccountsConfig};
+    use solana_client::rpc_filter::{Memcmp, RpcFilterType};
+    use solana_sdk::commitment_config::CommitmentConfig;
+    let r = rpc();
+    let cfg = RpcProgramAccountsConfig {
+        filters: Some(vec![
+            RpcFilterType::Memcmp(Memcmp::new_base58_encoded(0, &mk::account_disc("Ticket"))),
+            RpcFilterType::Memcmp(Memcmp::new_base58_encoded(8, market.as_ref())),
+        ]),
+        account_config: RpcAccountInfoConfig { commitment: Some(CommitmentConfig::confirmed()), ..Default::default() },
+        ..Default::default()
+    };
+    let accounts = r.client.get_program_accounts_with_config(&mk::MARKET_ID, cfg).unwrap_or_else(|e| die(&format!("ticket accounts: {e}")));
+    let cache_path = dir().join("ticket-times.json");
+    let mut cache: BTreeMap<String, serde_json::Value> =
+        std::fs::read_to_string(&cache_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut dirty = false;
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for (addr, acct) in accounts {
+        let Some(t) = TicketState::parse(&acct.data) else { continue };
+        if t.market != *market {
+            continue;
+        }
+        let k = addr.to_string();
+        if !cache.contains_key(&k) {
+            let cfg = GetConfirmedSignaturesForAddress2Config { limit: Some(1000), commitment: Some(CommitmentConfig::confirmed()), ..Default::default() };
+            if let Some(first) = r.client.get_signatures_for_address_with_config(&addr, cfg).ok().and_then(|v| v.into_iter().last()) {
+                cache.insert(k.clone(), serde_json::json!({"signature": first.signature, "slot": first.slot, "ts": first.block_time}));
+                dirty = true;
+            }
+        }
+        let c = cache.get(&k);
+        out.push(serde_json::json!({
+            "commitment": hex::encode(t.commitment),
+            "state": mk::TICKET_STATES.get(t.state as usize).copied().unwrap_or("unknown"),
+            "side": null,
+            "slot": c.map(|c| c["slot"].clone()),
+            "signature": c.map(|c| c["signature"].clone()),
+            "ts": c.map(|c| c["ts"].clone()),
+        }));
+    }
+    if dirty {
+        let _ = std::fs::write(&cache_path, serde_json::to_string(&cache).unwrap());
+    }
+    out.sort_by_key(|v| std::cmp::Reverse(v["slot"].as_u64().unwrap_or(0)));
+    out.truncate(200);
+    println!("{}", serde_json::Value::Array(out));
+}
+
+/// SOL/USD now, from the oracle's own source chain.
+fn price() {
+    match sol_usd() {
+        Ok((usd, source)) => println!("{}", serde_json::json!({"usd": usd, "ts": now(), "source": source})),
+        Err(e) => die(&format!("price: {e}")),
+    }
+}
+
+/// SOL/USD points between `from` and `to` (at most two hours), CoinGecko Pro
+/// when its key is on this machine, the public API otherwise. The key is sent
+/// only as a header and never printed.
+fn price_history(from: i64, to: i64) {
+    if from >= to || to - from > 7200 || from <= 0 {
+        die("need 0 < from < to and a window of at most 7200 s");
+    }
+    let http = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("vineland-sealed-oracle")
+        .build()
+        .unwrap_or_else(|e| die(&e.to_string()));
+    let pro_key = std::fs::read_to_string(dir().join("coingecko.key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let path = format!("coins/solana/market_chart/range?vs_currency=usd&from={from}&to={to}");
+    let (req, source) = match &pro_key {
+        Some(k) => (http.get(format!("https://pro-api.coingecko.com/api/v3/{path}")).header("x-cg-pro-api-key", k), "coingecko-pro"),
+        None => (http.get(format!("https://api.coingecko.com/api/v3/{path}")), "coingecko"),
+    };
+    let v: serde_json::Value = req
+        .send()
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.json())
+        .unwrap_or_else(|e| die(&format!("price history: {}", e.without_url())));
+    let points: Vec<serde_json::Value> = v["prices"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| Some(serde_json::json!([p[0].as_f64()? as i64 / 1000, p[1].as_f64()?])))
+                .collect()
+        })
+        .unwrap_or_default();
+    println!("{}", serde_json::json!({"points": points, "source": source}));
 }
 
 // ---- the hourly oracle ---------------------------------------------------------

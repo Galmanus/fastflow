@@ -7,6 +7,7 @@ import YourBets from "./ui/YourBets.jsx";
 import PastHours from "./ui/PastHours.jsx";
 import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
 import HowItWorks from "./ui/HowItWorks.jsx";
+import SealedWall from "./ui/SealedWall.jsx";
 import { connect, disconnect, useWallet } from "./wallet.js";
 import { short } from "./market.js";
 
@@ -73,6 +74,7 @@ export default function App() {
           onReplay={() => setBetting({ market: RECORDED, side: "yes", replay: true })}
         />
         <YourBets markets={markets} tick={tick} />
+        <SealedWall market={current} key={tick} />
         <HowItWorks />
         <CopyBot />
         <PostQuantum />

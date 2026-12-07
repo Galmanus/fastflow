@@ -42,7 +42,7 @@ function Ticket({ t, m, now, refresh }) {
       const { token_account } = await node.destination(owner);
       const sig = f.sign_payout(t.sk, pubkeyHex(t.market), t.commitment, pubkeyHex(token_account));
       const r = await node.reveal(t.commitment, { market: t.market, side: t.side === "yes" ? 1 : 0, salt: t.salt, key_hash: t.key_hash });
-      upsert({ commitment: t.commitment, state: "revealed", owner, destination: token_account, payout_sig: sig, reveal_tx: r.signature });
+      upsert({ commitment: t.commitment, state: "revealed", owner, destination: token_account, payout_sig: sig, reveal_tx: r.signature || r.tx });
       refresh();
     } catch (e) {
       setErr(e.message);
@@ -54,7 +54,7 @@ function Ticket({ t, m, now, refresh }) {
     setBusy(true);
     try {
       const r = await node.claim(t.commitment, { market: t.market, vk: t.vk, destination: t.destination, sig: t.payout_sig });
-      upsert({ commitment: t.commitment, state: "paid", claim_tx: r.signature });
+      upsert({ commitment: t.commitment, state: "paid", claim_tx: r.signature || r.tx });
       refresh();
     } catch (e) {
       setErr(e.message);

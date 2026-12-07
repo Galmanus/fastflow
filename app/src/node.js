@@ -41,6 +41,9 @@ const real = {
   destination: (owner) => call("POST", "/api/destination", { owner }),
   reveal: (c, body) => call("POST", `/api/tickets/${c}/reveal`, body),
   claim: (c, body) => call("POST", `/api/tickets/${c}/claim`, body),
+  price: () => call("GET", "/api/price"),
+  history: (from, to) => call("GET", `/api/price/history?from=${from}&to=${to}`),
+  tickets: (market) => call("GET", `/api/market/${market}/tickets`),
 };
 
 // ---- stand-in for design work: same shapes, fast clock --------------------------
@@ -78,6 +81,8 @@ function mockNode() {
     price_close: 59.2 + k * 0.17 + (k % 2 ? 0.21 : -0.13),
   }));
   const jobs = {};
+  // A deterministic stand-in price path around the threshold.
+  const walk = (t) => 59.63 + 0.18 * Math.sin(t / 420) + 0.07 * Math.sin(t / 97) + 0.03 * Math.sin(t / 23);
   return {
     health: async () => ({ ok: true, unspent_notes: 12, relayer_sol: 6.2, queue: 0 }),
     markets: async () => [open, ...past],
@@ -110,6 +115,20 @@ function mockNode() {
     destination: async () => ({ token_account: "C8mSmockmockmockmockmockmockmockmockmockkYrV" }),
     reveal: async () => ({ signature: "2M3taQZsjWGo2ouSW2Uzyx2iQogTcPm5AQNGFu2sVzAxR5qBHYiyD6q2P89cDwGiaPs1VZXTDERWeVaE8p2hV7GG" }),
     claim: async () => ({ signature: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" }),
+    price: async () => ({ usd: walk(now()), ts: now(), source: "mock" }),
+    history: async (from, to) => {
+      const pts = [];
+      for (let t = from; t <= to; t += 60) pts.push([t, walk(t)]);
+      return { points: pts, source: "mock" };
+    },
+    tickets: async () =>
+      Array.from({ length: open.sealed_count }, (_, i) => ({
+        commitment: (i * 2654435761 >>> 0).toString(16).padStart(8, "0").repeat(8),
+        state: "sealed",
+        side: null,
+        ts: now() - i * 97 - 5,
+        signature: "2ZXZB4LEyh3ohnCExqdb5imTvbhcs6PExctVYJekhH2EtxxizABt7t6jGT3aLd3hes78BVSqaMZy5mbPkxRh7P25",
+      })),
   };
 }
 
