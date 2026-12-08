@@ -38,10 +38,11 @@ The page is a small trading screen built around that:
 
 - **A market selector**: SOL, BTC or ETH, by 10 s, 1 min, 5 min or 1 h. A market is opened on Solana when someone asks for it and
   stops being opened when nobody is watching.
-- **An order ticket**: Buy or Sell opens one, two or five positions in one tap, and the ticket says what the correct side gets back as the book stands. The pool is
+- **An order ticket**: type an amount, tap Buy or Sell, and the ticket says what the correct side gets back as the book stands. An amount fills whole positions of $0.98, 10 at most in one order. The pool is
   split evenly between the positions on the correct side and nobody can count them in advance, so the ticket shows the honest range, not a price.
 - **A sealed book**: every position of the next round as Solana holds it, a seal and what it cost, each one a link to its
   transaction. A side shows only on your own lines, read from your own device.
+- **Money on screen the whole way**: while a round runs, a tag on the price says what your positions are worth, net, if it closed now. The result says the net amount and how many of the other positions you beat, and the settled strip carries your P&L.
 - **A drawn guide**: how a market works in four pictures, and what the correct side is paid in three worked cases (4 positions and
   2 correct pay 2.00x; 10 and 2 pay 5.00x; 10 and 8 pay 1.25x), computed from the position's cost.
 - **An invite that goes anywhere**: a QR code, WhatsApp, Telegram, X, email, SMS, the phone's own share sheet or the plain link. The
@@ -139,6 +140,9 @@ The limits, plainly:
 - After a round ends, the node that pays the correct side can read the side of every position that asked to be paid on its own, the
   expired ones included.
 - Only the correct side opens its positions, so a position that never opens was most likely on the other side.
+- Position size is fixed: a position costs $0.98 (the pool's note less its fee, read on chain by the program) and is one
+  transaction. An order of 5 positions sealed in 7.3 s; an order of 20 was tried and 4 landed before the round locked, so the
+  page fills 10 at most. Orders of $100 or $1,000 need positions of variable size paid pro rata, which is a program change.
 - A position cannot be sold before the round ends. It is a sealed parimutuel pool, not an order book: there is no price to sell at
   until the sides open.
 - There is one price source per round length and one oracle key. The node, the oracle and the collector run on one machine today.
