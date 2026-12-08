@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
-import { money, sideName, onChain, tx, payRange } from "../market.js";
+import { money, sideName, onChain, tx, payRange, lots } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
 import { asksWallet, finishSetup, placeCall, topUp, warmingUp } from "../play.js";
@@ -10,7 +10,12 @@ import Book from "./Book.jsx";
 import Invite from "./Invite.jsx";
 
 // How many positions one tap opens.
-const SIZES = [1, 2, 5];
+// Quick amounts, in dollars. An order fills whole positions, each one its own transaction;
+// they go to the node a few at a time, because its queue is short. Ten is what one order
+// lands before a short round locks (measured: 5 in 7.3 s; 20 were tried and 4 landed).
+const QUICK = [1, 5, 10];
+const MOST = 10;
+const BATCH = 5;
 
 const WHY = {
   locked: "That round just started, so your order was not placed. Tap again for the next one.",
@@ -86,7 +91,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
   const [consent, setConsent] = useState(null);
-  const [size, setSize] = useState(1);
+  const [amount, setAmount] = useState("1");
   const stub = useRef(null);
   const round = useRef(next);
   round.current = next;
@@ -94,6 +99,9 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   useEffect(() => setNote((n) => (n?.kind === "ok" ? null : n)), [next?.market]);
 
   const cost = Number(next?.ticket_amount || 980300);
+  // The most one order can fill: what the balance covers, and never more than MOST.
+  const cap = Math.max(1, Math.min(MOST, balance?.exists && balance.balance >= cost ? Math.floor(balance.balance / cost) : MOST));
+  const size = lots(amount, cost, cap);
   const mine = next ? tickets.filter((x) => x.market === next.market) : [];
   const placed = mine.filter((x) => x.state !== "sending");
   const fresh = tickets.length === 0 && (!wallet || wallet.kind === "play"); // never played on this device
@@ -140,7 +148,9 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
         if (!r) throw Object.assign(new Error(WHY.none), { code: "none" });
         setNote({ kind: "info", text: size > 1 ? `Sealing ${size} positions.` : "Sealing your position." });
         // Each position is its own seal and its own transaction; they go out together.
-        const sent = await Promise.allSettled(Array.from({ length: size }, () => placeCall(r, side, w.address)));
+        let sent = [];
+        for (let i = 0; i < size; i += BATCH)
+          sent = sent.concat(await Promise.allSettled(Array.from({ length: Math.min(BATCH, size - i) }, () => placeCall(r, side, w.address))));
         sealed = sent.filter((x) => x.status === "fulfilled").length;
         if (sealed) break;
         const e = sent[0].reason;
@@ -232,29 +242,50 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
       ) : (
         <>
           <div className="ticket">
-            <div className="pick pick--size" role="radiogroup" aria-label="Positions per tap">
-              {SIZES.map((n) => (
-                <button key={n} role="radio" aria-checked={n === size} className={n === size ? "is-on" : ""} disabled={!!busy} onClick={() => setSize(n)}>
-                  {n}x
+            <label className="amount">
+              <span className="sr-only">Amount</span>
+              <span className="amount__box">
+                <i aria-hidden="true">$</i>
+                <input
+                  inputMode="decimal"
+                  autoComplete="off"
+                  aria-label="Amount in test dollars"
+                  value={amount}
+                  disabled={!!busy}
+                  onFocus={(ev) => ev.target.select()}
+                  onChange={(ev) => setAmount(ev.target.value.replace(/[^\d.,]/g, "").slice(0, 6))}
+                />
+              </span>
+            </label>
+            <div className="pick pick--size" role="group" aria-label="Quick amounts">
+              {QUICK.map((d) => (
+                <button key={d} className={lots(String(d), cost, cap) === size ? "is-on" : ""} disabled={!!busy} onClick={() => setAmount(String(d))}>
+                  ${d}
                 </button>
               ))}
             </div>
-            <p className="ticket__pays">
-              {!pays
-                ? `$${money(cost * size)} in.`
-                : pays[0].side
-                  ? pays.map((x) => `If it closes ${x.side === "yes" ? "higher" : "lower"}: ${back(x.range)} back for $${money(x.n * cost)} in.`).join(" ")
-                  : `$${money(cost * size)} in. The correct side gets back ${back(pays[0].range)}.`}
-            </p>
           </div>
+          <p className="ticket__pays">
+            {pays?.[0].side ? (
+              pays.map((x) => `If it closes ${x.side === "yes" ? "higher" : "lower"}: ${back(x.range)} back for $${money(x.n * cost)} in.`).join(" ")
+            ) : !size ? (
+              `The smallest order is $${money(cost)}.`
+            ) : (
+              <>
+                ${money(cost * size)} in, {size === 1 ? "1 position" : `${size} positions`}
+                {size === cap && lots(amount, cost, 1e6) > cap ? ", the most one order fills today" : ""}.{" "}
+                {pays && <strong>Pays {back(pays[0].range)} on the correct side.</strong>}
+              </>
+            )}
+          </p>
           <div className="slip__btns">
             {fresh && next && <span className="slip__start">Start here</span>}
-          <button className={`call call--up${busy === "yes" ? " call--busy" : ""}`} disabled={!next || !!busy} onClick={(e) => go("yes", null, e.currentTarget)}>
+          <button className={`call call--up${busy === "yes" ? " call--busy" : ""}`} disabled={!next || !!busy || !size} onClick={(e) => go("yes", null, e.currentTarget)}>
             <Up />
             <strong>Buy</strong>
             <small>Long: closes higher</small>
           </button>
-          <button className={`call call--down${busy === "no" ? " call--busy" : ""}`} disabled={!next || !!busy} onClick={(e) => go("no", null, e.currentTarget)}>
+          <button className={`call call--down${busy === "no" ? " call--busy" : ""}`} disabled={!next || !!busy || !size} onClick={(e) => go("no", null, e.currentTarget)}>
             <Down />
             <strong>Sell</strong>
             <small>Short: closes lower</small>

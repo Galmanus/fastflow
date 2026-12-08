@@ -524,6 +524,9 @@ a {
 /* In front the tag turns yellow, the colour of money; behind, it goes white. */
 .field__you--ahead,
 .field__you--behind {
+  padding: 7px 14px;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
   color: var(--ink);
   box-shadow: 0 0 0 2.5px var(--ink);
   font-weight: 800;
@@ -853,6 +856,64 @@ a {
   line-height: 1.3;
   font-weight: 600;
   color: var(--ink-2);
+}
+/* The amount: typed in dollars, filled in whole positions. */
+.amount__box {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 12px;
+  background: var(--paper-2);
+  box-shadow: inset 0 0 0 2px var(--line);
+  color: var(--ink);
+}
+.amount__box:focus-within {
+  box-shadow: inset 0 0 0 2.5px var(--ink);
+}
+.amount__box i {
+  font-style: normal;
+  font-size: 17px;
+  font-weight: 800;
+}
+.amount__box input {
+  width: 56px;
+  padding: 0 0 0 3px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: 800 17px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.ticket + .ticket__pays {
+  flex: none;
+  margin: 8px 0 14px;
+}
+.ticket__pays strong {
+  color: var(--good);
+  font-weight: 800;
+}
+.strip__pnl {
+  flex: none;
+  margin: 0;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.strip__pnl strong {
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.strip__pnl--up strong {
+  color: var(--good);
+}
+.strip__pnl--down strong {
+  color: var(--bad, #b01550);
 }
 /* The sealed book: one line a position, and no side on any line but your own. */
 .book {

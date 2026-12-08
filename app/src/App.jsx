@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { node, boot, probe, practiceReason } from "./node.js";
 import { useNow, now } from "./clock.js";
 import { isActive, somebody } from "./active.js";
-import { view, ASSETS, assetOf, isRound, span } from "./market.js";
+import { view, ASSETS, assetOf, isRound, span, whole } from "./market.js";
 import { useWallet } from "./wallet.js";
 import { useBalance, settleSending, warmUp } from "./play.js";
 import { useTickets } from "./tickets.js";
@@ -79,7 +79,7 @@ export default function App() {
       node
         .markets(want.current.asset, want.current.secs, want.current.ask)
         // Stamped with when they were read, so nothing is concluded from an old answer.
-        .then((m) => alive && setMarkets(Array.isArray(m) ? m.map((x) => ({ ...x, seen: now() })) : m))
+        .then((m) => alive && setMarkets(Array.isArray(m) ? m.map((x) => whole({ ...x, seen: now() }, now())) : m))
         .catch(() => {});
     };
     poll();
@@ -238,7 +238,7 @@ export default function App() {
             />
             <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} idle={idle} />
           </div>
-          {!EMBED && <Strip past={past} t={t} />}
+          {!EMBED && <Strip past={past} t={t} markets={markets} />}
         </div>
 
         <div className="sheet">

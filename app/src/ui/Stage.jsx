@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
-import { usd, clock, sideName, closed, calledOff, tierName } from "../market.js";
+import { usd, clock, money, sideName, closed, calledOff, tierName, ifClosedNow } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { sfx } from "../sfx.js";
 import Arena from "./Arena.jsx";
@@ -116,8 +116,13 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
     const ahead = mine.filter((x) => x.side === lead).length;
     mood = ahead ? " field__you--ahead" : " field__you--behind";
     const done = r.outcome != null;
-    you =
-      mine.length === 1
+    // While the round runs the tag is money: what these positions are worth, net, if it closed now.
+    const held = { yes: mine.filter((x) => x.side === "yes").length, no: mine.filter((x) => x.side === "no").length };
+    const worth = !done && Number(r.pot) > 0 ? ifClosedNow(r, held, lead) : null;
+    const cash = (v) => `${v < 0 ? "\u2212" : "+"}$${money(Math.abs(v))}`;
+    you = worth
+      ? `If it closes now: ${worth[0] === worth[1] ? cash(worth[0]) : `${cash(worth[0])} to ${cash(worth[1])}`}`
+      : mine.length === 1
         ? `Your ${sideName(mine[0].side).toLowerCase()} ${done ? (ahead ? "was paid" : "expired") : ahead ? "is ahead" : "is behind"}`
         : `${ahead} of your ${mine.length} positions ${done ? "were paid" : "are ahead"}`;
   }

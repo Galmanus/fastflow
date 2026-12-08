@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { payRange, view, tierName, span } from "./market.js";
+import { payRange, view, tierName, span, lots, ifClosedNow, pnl, whole } from "./market.js";
 
 const T = 980300;
 
@@ -48,4 +48,51 @@ test("a round that closed its positions and has not started yet is the closing o
   assert.equal(view(one, "BTC", 1000, 10).closing.market, "m-1003");
   assert.equal(view(one, "BTC", 1003, 10).closing, null);
   assert.equal(view([m(1030)], "BTC", 1000, 10).closing, null);
+});
+
+test("an amount in dollars fills whole positions, never more than the cap", () => {
+  assert.equal(lots("5", T, 20), 5);
+  assert.equal(lots("0.98", T, 20), 1);
+  assert.equal(lots("0.5", T, 20), 0);
+  assert.equal(lots("5,50", T, 20), 5);
+  assert.equal(lots("$10", T, 20), 10);
+  assert.equal(lots("100", T, 20), 20);
+  assert.equal(lots("", T, 20), 0);
+  assert.equal(lots("abc", T, 20), 0);
+  assert.equal(lots("-3", T, 20), 0);
+});
+
+test("what a held position is worth if the round closed now, net of its cost", () => {
+  // two longs of mine and the maker's one long and one short: 4 positions, pool 4T
+  const m = { pot: 4 * T, sealed_count: 4, seed_per_side: 1, ticket_amount: T };
+  assert.deepEqual(ifClosedNow(m, { yes: 2, no: 0 }, "yes"), [Math.floor((2 * 4 * T) / 3) - 2 * T, Math.floor((2 * 4 * T) / 3) - 2 * T]);
+  assert.deepEqual(ifClosedNow(m, { yes: 2, no: 0 }, "no"), [-2 * T, -2 * T]);
+  // one more trader in the round, side unknown: a range
+  const [lo, hi] = ifClosedNow({ ...m, pot: 5 * T, sealed_count: 5 }, { yes: 2, no: 0 }, "yes");
+  assert.equal(lo, Math.floor((2 * 5 * T) / 4) - 2 * T);
+  assert.equal(hi, Math.floor((2 * 5 * T) / 3) - 2 * T);
+});
+
+test("profit and loss over this device's settled positions", () => {
+  const ms = [
+    { market: "a", outcome: "yes", winners: 2, share: 2 * T, pot: 4 * T, ticket_amount: T, reveal_end_ts: 0 },
+    { market: "b", outcome: "no", winners: 1, share: 3 * T, pot: 3 * T, ticket_amount: T, reveal_end_ts: 0 },
+    { market: "c", ticket_amount: T },
+  ];
+  const mine = [
+    { market: "a", side: "yes", state: "sealed" },
+    { market: "b", side: "yes", state: "sealed" },
+    { market: "c", side: "yes", state: "sealed" },
+    { market: "a", side: "no", state: "sending" },
+    { market: "gone", side: "yes", state: "sealed" },
+  ];
+  assert.deepEqual(pnl(mine, ms, 10), { net: 2 * T - T - T, settled: 2, paid: 1 });
+});
+
+test("a result is not shown before its closing price", () => {
+  const m = { market: "a", round_secs: 10, end_ts: 1000, outcome: "no", price_close: null };
+  assert.equal(whole(m, 1003).outcome, null);
+  assert.equal(whole(m, 1030).outcome, "no"); // a price that never comes does not hide the result for good
+  assert.equal(whole({ ...m, price_close: 46585.38 }, 1003).outcome, "no");
+  assert.equal(whole({ ...m, round_secs: null }, 1003).outcome, "no");
 });

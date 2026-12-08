@@ -48,6 +48,14 @@ export const GUARD = 5;
 
 export const isRound = (m) => Number(m.round_secs) > 0;
 
+/**
+ * A result is shown together with its closing price, never before it: the chain says which
+ * side was paid a moment before the node has the price that decided it, and a line that ends
+ * above the start under "Closed lower" reads as a wrong result. Such a round is still
+ * finishing, for 20 s at most.
+ */
+export const whole = (m, t) => (isRound(m) && m.outcome && m.price_close == null && t - m.end_ts < 20 ? { ...m, outcome: null } : m);
+
 /** A round length as a market tab reads it. */
 export const tierName = (secs) => (secs < 60 ? `${secs} s` : secs < 3600 ? `${secs / 60} min` : `${secs / 3600} h`);
 /** A round length inside a sentence. */
@@ -108,4 +116,45 @@ export function payRange(pool, count, seed, own, other) {
   const few = own + seed;
   const many = Math.max(few, count - seed - other);
   return [Math.floor((own * pool) / many), Math.floor((own * pool) / few)];
+}
+
+/** How many whole positions an amount typed in dollars fills, `cap` at most. */
+export function lots(text, cost, cap) {
+  const dollars = Number(String(text).replace(/[$\s]/g, "").replace(",", "."));
+  if (!Number.isFinite(dollars) || dollars <= 0) return 0;
+  // counted in cents, as the page shows money: a position shown as $0.98 is filled by typing 0.98
+  return Math.max(0, Math.min(cap, Math.floor(Math.round(dollars * 100) / Math.round(cost / 1e4))));
+}
+
+/**
+ * What the positions held in a locked round are worth, net of what they cost, if the round
+ * closed on `lead` now: [least, most]. The pool and the count are final once the book is
+ * locked; how many of the others are on the paid side is not known, hence the range.
+ */
+export function ifClosedNow(m, held, lead) {
+  const cost = Number(m.ticket_amount) * (held.yes + held.no);
+  const other = lead === "yes" ? "no" : "yes";
+  if (!held[lead]) return [-cost, -cost];
+  const [lo, hi] = payRange(Number(m.pot), Number(m.sealed_count), Number(m.seed_per_side ?? 1), held[lead], held[other]);
+  return [lo - cost, hi - cost];
+}
+
+/** Profit and loss of this device's positions over the settled rounds still on the list. */
+export function pnl(tickets, markets, t) {
+  const by = new Map((markets || []).map((m) => [m.market, m]));
+  let net = 0;
+  let settled = 0;
+  let paidCount = 0;
+  for (const x of tickets) {
+    const m = by.get(x.market);
+    if (x.state === "sending" || !m?.outcome) continue;
+    settled++;
+    net -= Number(m.ticket_amount);
+    const p = x.side === m.outcome ? paid(m, t) : null;
+    if (p) {
+      net += p.share;
+      paidCount++;
+    }
+  }
+  return { net, settled, paid: paidCount };
 }

@@ -203,13 +203,17 @@ export default function Moments({ markets }) {
             <div key={c.id} className="moment moment--won">
               {close}
               <p className="moment__big">
-                In the money.
+                {p && m ? `In the money: +$${money(p.share * c.won - Number(m.ticket_amount) * (c.won + c.lost))}` : "In the money."}
                 {c.streak >= 2 && <span className="moment__streak">{c.streak} in a row</span>}
               </p>
               <p>
                 {m ? `${closed(m.outcome)}. ` : ""}
                 {p
-                  ? `Your share is $${money(p.share * c.won)}, ${times(p.x)} your position. It is on its way to your wallet.`
+                  ? `$${money(p.share * c.won)} back for $${money(Number(m.ticket_amount) * (c.won + c.lost))} in, ${times(p.x)} a position.${
+                      m.sealed_count - c.won - c.lost > 0
+                        ? ` You beat ${m.sealed_count - m.winners - c.lost} of the other ${m.sealed_count - c.won - c.lost} positions.`
+                        : ""
+                    } It is on its way to your wallet.`
                   : m?.reveal_end_ts
                     ? `The correct side is opening its positions. The pool settles in ${clock(m.reveal_end_ts - t)}.`
                     : "The pool is settling to the correct side."}
@@ -220,7 +224,7 @@ export default function Moments({ markets }) {
           <div key={c.id} className="moment moment--lost">
             {close}
             <p>
-              <strong>{m ? `${closed(m.outcome)}.` : "Not this round."}</strong> Your position expired and stays sealed for good.
+              <strong>{m ? `${closed(m.outcome)}: \u2212$${money(Number(m.ticket_amount) * (c.lost || 1))}.` : "Not this round."}</strong> {c.lost > 1 ? "Your positions expired and stay" : "Your position expired and stays"} sealed for good.
             </p>
           </div>
         );
