@@ -13,7 +13,7 @@ import Invite from "./Invite.jsx";
 const SIZES = [1, 2, 5];
 
 const WHY = {
-  locked: "That round just started, so your position was not placed. Tap again for the next one.",
+  locked: "That round just started, so your order was not placed. Tap again for the next one.",
   funds: "You are out of test dollars. Tap again in a moment.",
   none: "No round is open right now.",
 };
@@ -75,9 +75,9 @@ function fly(from, to, side, delay = 0) {
 function picked(list) {
   const ups = list.filter((x) => x.side === "yes").length;
   const downs = list.length - ups;
-  if (ups && downs) return `Your positions: ${ups} Up, ${downs} Down.`;
-  const side = ups ? "Up" : "Down";
-  return list.length === 1 ? `Your position: ${side}.` : `Your position: ${list.length} on ${side}.`;
+  if (ups && downs) return `Your positions: ${ups} long, ${downs} short.`;
+  const side = ups ? "long" : "short";
+  return list.length === 1 ? `Your position: ${side}.` : `Your position: ${list.length} ${side}.`;
 }
 
 // The next round: one question, two buttons. A tap is a sealed position.
@@ -156,7 +156,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
         text:
           sealed < size
             ? `${sealed} of ${size} sealed in ${took} s. The rest did not go through and cost nothing.`
-            : `Sealed in ${took} s. Nobody can see that you took ${sideName(side)}.`,
+            : `Sealed in ${took} s. Nobody can see that you went ${sideName(side).toLowerCase()}.`,
       };
       setNote(ok);
       setTimeout(() => setNote((n) => (n === ok ? null : n)), 5000);
@@ -193,13 +193,13 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
         ? balance?.exists && balance.balance >= cost
           ? `Tap one to take a position. It is free: you have $${money(balance.balance)} in test dollars.`
           : "Tap one to take a position. It is free and needs no wallet."
-        : `A position costs $${money(cost)} in test dollars. Winners split the pool.`;
+        : `A position costs $${money(cost)} in test dollars. The pool settles to the correct side.`;
 
   return (
-    <aside className="slip" aria-label="Next round">
+    <aside className="slip" aria-label="Order ticket">
       <header className="slip__head">
         <h2>Next round, {length} long</h2>
-        <p className="slip__q">{placed.length ? picked(placed) : `Will ${asset} go up or down?`}</p>
+        <p className="slip__q">{placed.length ? picked(placed) : `${asset}: higher or lower?`}</p>
       </header>
 
       {consent ? (
@@ -243,21 +243,21 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
               {!pays
                 ? `$${money(cost * size)} in.`
                 : pays[0].side
-                  ? pays.map((x) => `If ${sideName(x.side)} wins: ${back(x.range)} back for $${money(x.n * cost)} in.`).join(" ")
-                  : `$${money(cost * size)} in. Right pays back ${back(pays[0].range)}.`}
+                  ? pays.map((x) => `If it closes ${x.side === "yes" ? "higher" : "lower"}: ${back(x.range)} back for $${money(x.n * cost)} in.`).join(" ")
+                  : `$${money(cost * size)} in. The correct side gets back ${back(pays[0].range)}.`}
             </p>
           </div>
           <div className="slip__btns">
             {fresh && next && <span className="slip__start">Start here</span>}
           <button className={`call call--up${busy === "yes" ? " call--busy" : ""}`} disabled={!next || !!busy} onClick={(e) => go("yes", null, e.currentTarget)}>
             <Up />
-            <strong>Up</strong>
-            <small>price ends higher</small>
+            <strong>Buy</strong>
+            <small>Long: closes higher</small>
           </button>
           <button className={`call call--down${busy === "no" ? " call--busy" : ""}`} disabled={!next || !!busy} onClick={(e) => go("no", null, e.currentTarget)}>
             <Down />
-            <strong>Down</strong>
-            <small>price ends lower</small>
+            <strong>Sell</strong>
+            <small>Short: closes lower</small>
           </button>
           </div>
         </>

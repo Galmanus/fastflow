@@ -44,13 +44,13 @@ export default function Invite({ asset, secs }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const url = inviteUrl(asset, secs);
-  const text = `Up or down? I am trading the ${asset} ${tierName(secs)} market on Fast Flow. Nobody can see a side until the round ends.`;
+  const text = `Higher or lower? I am trading the ${asset} ${tierName(secs)} market on Fast Flow, an instant prediction exchange. Every order stays sealed until the round settles.`;
   const e = encodeURIComponent;
   const ways = [
     ["WhatsApp", `https://wa.me/?text=${e(`${text} ${url}`)}`],
     ["Telegram", `https://t.me/share/url?url=${e(url)}&text=${e(text)}`],
     ["X", `https://twitter.com/intent/tweet?text=${e(text)}&url=${e(url)}`],
-    ["Email", `mailto:?subject=${e("Up or down? A sealed market on Fast Flow")}&body=${e(`${text}\n\n${url}`)}`],
+    ["Email", `mailto:?subject=${e("Higher or lower? A sealed market on Fast Flow")}&body=${e(`${text}\n\n${url}`)}`],
     ["SMS", `sms:?&body=${e(`${text} ${url}`)}`],
   ];
 

@@ -2415,6 +2415,9 @@ struct Loop {
     missed: HashSet<String>,
     /// On demand: the last tick read no price, nobody was playing.
     asleep: bool,
+    /// The lane's last step was a payout or a sweep: its next turn is offered to a
+    /// round the schedule lacks first, so a queue of those never keeps a market waiting.
+    cleaned: bool,
     /// On demand: the lock chosen for the first round of a pair's chain, kept until that
     /// round is made, so every retry asks for the same market.
     start_locks: HashMap<(&'static str, i64), i64>,
@@ -2492,6 +2495,7 @@ fn start(cfg: &RoundCfg, lp: &mut Loop, what: &'static str, args: &[&str], event
     let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     let run = args.clone();
     let child = std::thread::spawn(move || sub(&run.iter().map(String::as_str).collect::<Vec<_>>()));
+    lp.cleaned = matches!(what, "claim" | "sweep");
     lp.lane = Some(Running { what, args, event, child });
 }
 
@@ -2791,7 +2795,12 @@ fn oracle_tick(r: &Rpc, cfg: &RoundCfg, lp: &mut Loop) {
     //    A market seen swept keeps its last numbers and is never read again.
     //    A claim, a sweep, a new round and its seeds run in the background, one at a time
     //    (`start`): each is a transaction or two, and a lock or an end must not wait for it.
-    //    None is started while a price is owed.
+    //    None is started while a price is owed. After a claim or a sweep the lane's next
+    //    turn goes to step 6 first: ended rounds queue up faster than the lane clears
+    //    them, and a market somebody asked for must not wait behind that queue.
+    if !owed && lp.cleaned {
+        open_rounds(r, cfg, lp, &s, &demand, now(), &operator, &relayer);
+    }
     for (e, m) in active.iter().zip(&chain) {
         if owed {
             break;

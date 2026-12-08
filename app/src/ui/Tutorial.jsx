@@ -29,13 +29,13 @@ const Side = () => (
     <rect x="22" y="24" width="94" height="84" rx="18" fill="#14f195" />
     <path d="M69 46 80 64H58z" fill="#1b1036" stroke="#1b1036" strokeWidth="4" strokeLinejoin="round" />
     <text x="69" y="94" textAnchor="middle" fontWeight="800" fontSize="20" fill="#1b1036">
-      Up
+      Buy
     </text>
     <rect x="124" y="30" width="94" height="84" rx="18" fill="#d42a6b" />
     <rect x="124" y="24" width="94" height="84" rx="18" fill="#ff4d8d" />
     <path d="M171 64 160 46h22z" fill="#1b1036" stroke="#1b1036" strokeWidth="4" strokeLinejoin="round" />
     <text x="171" y="94" textAnchor="middle" fontWeight="800" fontSize="20" fill="#1b1036">
-      Down
+      Sell
     </text>
     <circle cx="92" cy="40" r="19" fill="#fff" fillOpacity="0.55" stroke="#1b1036" strokeWidth="4" />
     <g transform="translate(196 6)">
@@ -66,10 +66,10 @@ const Round = () => (
       Start
     </text>
     <text x="218" y="62" textAnchor="end" fontWeight="800" fontSize="12" fill="#08774a">
-      Up wins
+      Longs paid
     </text>
     <text x="218" y="110" textAnchor="end" fontWeight="800" fontSize="12" fill="#b01550">
-      Down wins
+      Shorts paid
     </text>
   </svg>
 );
@@ -105,25 +105,25 @@ const Split = () => (
       $1.96 each
     </text>
     <text x="175" y="122" textAnchor="middle" fontWeight="800" fontSize="13" fill="#5d5478">
-      stay sealed
+      expire sealed
     </text>
   </svg>
 );
 
 const STEPS = [
   [Market, "Choose a market", "Bitcoin, Ethereum or Solana. A round of 10 seconds, 1 minute, 5 minutes or 1 hour."],
-  [Side, "Say Up or Down", "Will the price be higher or lower when the round ends? One tap puts $0.98 on your answer, and nobody can see which side you took."],
-  [Round, "Watch the round", "The line is the live price. If it finishes above where it started, Up wins. Level or below, Down wins."],
-  [Split, "Winners share the pool", "Everything paid into the round goes to the people who were right, split evenly. Your share lands in your wallet on its own."],
+  [Side, "Buy or Sell", "Buy if you think the price closes higher, Sell if you think it closes lower. One tap opens a $0.98 position, and nobody can see which side you took."],
+  [Round, "The round runs", "The line is the live price. If it closes above where it started, longs are paid. Level or below, shorts are paid."],
+  [Split, "The pool settles", "Everything paid into the round goes to the positions on the correct side, split evenly. Your share lands in your wallet on its own."],
 ];
 
 const T = 980300; // one position, in the token's base units
 
 // in: positions in the round, right: how many of them were on the winning side
 const CASES = [
-  { in: 4, right: 2, what: "Half the round was right" },
-  { in: 10, right: 2, what: "Most of the round was wrong, and you were not" },
-  { in: 10, right: 8, what: "Most of the round was right" },
+  { in: 4, right: 2, what: "Half the round on the correct side" },
+  { in: 10, right: 2, what: "Most of the round on the other side" },
+  { in: 10, right: 8, what: "Most of the round on the correct side" },
 ];
 
 function Case({ c }) {
@@ -137,13 +137,13 @@ function Case({ c }) {
         ))}
       </div>
       <p className="pays__sum">
-        {c.in} positions, {c.right} right: each one gets <strong>${money(share)}</strong> for ${money(T)} in ({times(share / T)}).
+        {c.in} positions, {c.right} correct: each one gets <strong>${money(share)}</strong> for ${money(T)} in ({times(share / T)}).
       </p>
     </li>
   );
 }
 
-/** How a round works and what a right answer pays, drawn. */
+/** How a round works and what the correct side is paid, drawn. */
 export function Tutorial() {
   return (
     <div className="tut">
@@ -156,19 +156,19 @@ export function Tutorial() {
           </li>
         ))}
       </ol>
-      <h3 className="tut__sub">What a right answer pays</h3>
+      <h3 className="tut__sub">What the correct side is paid</h3>
       <ul className="pays">
         {CASES.map((c) => (
           <Case key={c.what} c={c} />
         ))}
       </ul>
       <p className="tut__rule">
-        The fewer people on your side, the more a right answer pays. That is why every side stays sealed: nobody can follow the crowd, and
-        nobody can follow you. A wrong answer loses the ${money(T)} of that position, never more.
+        The fewer positions on your side, the more the correct side is paid. That is why every order stays sealed: nobody can read the book
+        and nobody can copy you. A position on the other side expires: it costs its ${money(T)}, never more.
       </p>
       <p className="fine">
         Today this runs on Solana's test network. The dollars are test dollars: free, and worth nothing outside this page. In each round the
-        house puts one position on Up and one on Down, so there is always a pool to win.
+        exchange opens one long and one short of its own, so there is always a pool on both sides.
       </p>
     </div>
   );
@@ -186,16 +186,16 @@ export function Learn() {
   return (
     <>
       <button className="learn" onClick={() => setOpen(true)}>
-        How to play and win
+        How it works
       </button>
       {open &&
         createPortal(
-          <div className="invite" role="dialog" aria-modal="true" aria-label="How to play and win" onPointerDown={(ev) => ev.target === ev.currentTarget && setOpen(false)}>
+          <div className="invite" role="dialog" aria-modal="true" aria-label="How it works" onPointerDown={(ev) => ev.target === ev.currentTarget && setOpen(false)}>
             <div className="invite__card tut__card">
               <button className="invite__x" aria-label="Close" onClick={() => setOpen(false)}>
                 ×
               </button>
-              <h2>How to play, and how you win</h2>
+              <h2>How a market works, and what it pays</h2>
               <Tutorial />
               <button className="tut__go" onClick={() => setOpen(false)}>
                 Got it, take me to the market

@@ -61,9 +61,9 @@ export default function Chips({ round, mine }) {
       <p className="chips__note">
         {round.outcome
           ? opened
-            ? `${opened} of ${positions} opened as ${opened === 1 ? "a winner" : "winners"}. The rest stay hidden.`
-            : `${positions}. The winners are opening theirs now.`
-          : `${positions} in this round${house ? `, ${house} from the house` : ""}. Every side stays hidden until it ends.`}
+            ? `${opened} of ${positions} opened on the correct side. The rest stay sealed.`
+            : `${positions}. The correct side is opening now.`
+          : `${positions} in this round${house ? `, ${house} from the maker` : ""}. Every side stays sealed until it settles.`}
       </p>
     </div>
   );

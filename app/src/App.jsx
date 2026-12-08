@@ -24,7 +24,7 @@ const PRACTICE = {
 };
 
 // The whole game, in the order it happens.
-const STEPS = ["Take Up or Down", "The round runs", "Right? You split the pool"];
+const STEPS = ["Buy or Sell", "The round runs", "The correct side is paid"];
 
 // The market this browser was last on.
 const CHOICE = "sealed-market";
@@ -157,13 +157,15 @@ export default function App() {
   }, [tiered, a, len]);
   useEffect(() => setQuick(!!len && len < 60), [len]);
   const rounds = useMemo(() => view(markets, a, t, len), [markets, a, t, len]);
-  const { playing, next, finishing, past } = rounds;
+  const { playing, next, finishing, past, closing } = rounds;
   const length = span(len || (playing || next || past[0])?.round_secs || 300);
   // Rounds open on demand. With none coming up, say whether one is on its way or the page went quiet.
   const idle =
     mode !== "live" || next
       ? null
-      : isActive()
+      : closing
+        ? "This round is locked and about to start."
+        : isActive()
         ? "Setting up the next round. This takes a few seconds."
         : "Markets pause when nobody is here. Tap anywhere to open one.";
 
@@ -180,7 +182,10 @@ export default function App() {
         <div className="wrap nav__in">
           <a className="nav__mark" href="#top">
             <Mark />
-            <span>Fast Flow</span>
+            <b className="nav__name">
+              <span>Fast Flow</span>
+              <small>Instant prediction exchange</small>
+            </b>
           </a>
           {!EMBED && (
             <ol className="how" aria-label="How it works">
@@ -226,9 +231,9 @@ export default function App() {
               idle={idle}
             />
             <Dial
-              until={next ? next.lock_ts : playing ? playing.end_ts : null}
-              total={(next || playing)?.round_secs}
-              label={next ? "until it locks" : playing ? "to the finish" : "no round"}
+              until={next ? next.lock_ts : closing ? closing.lock_ts : playing ? playing.end_ts : null}
+              total={(next || closing || playing)?.round_secs}
+              label={next ? "until it locks" : closing ? "until it starts" : playing ? "to the finish" : "no round"}
               tense={tense}
             />
             <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} idle={idle} />
@@ -241,7 +246,7 @@ export default function App() {
             <YourCalls markets={markets} />
             {EMBED ? (
               <p className="embed__by">
-                A sealed market: every position stays hidden until the round ends, and winners are paid on their own.{" "}
+                An instant prediction exchange: every order stays sealed until the round settles, and the correct side is paid on its own.{" "}
                 <a className="link" href={location.origin} target="_blank" rel="noreferrer">
                   How Fast Flow works
                 </a>

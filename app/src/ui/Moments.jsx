@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
 import { load, upsert, useTickets } from "../tickets.js";
-import { money, times, paid, sideName, onChain, tx, clock, calledOff } from "../market.js";
+import { money, times, paid, closed, onChain, tx, clock, calledOff } from "../market.js";
 import { confetti } from "../confetti.js";
 import { sfx, buzz } from "../sfx.js";
 import { share } from "../share.js";
@@ -73,14 +73,14 @@ function rain(n = 10) {
 function Share({ x }) {
   const [said, setSaid] = useState(null);
   const go = async () => {
-    const how = await share(`I won ${x ? `${times(x)} my position` : "a round"} on Fast Flow. Nobody could see my side until the round ended.`, location.origin);
+    const how = await share(`My position paid ${x ? times(x) : "out"} on Fast Flow, the instant prediction exchange. Nobody could see my side until the round settled.`, location.origin);
     if (how === "shared") return;
     setSaid(how === "copied" ? "Copied. Paste it anywhere" : `Send this link: ${location.host}`);
     setTimeout(() => setSaid(null), how === "copied" ? 2000 : 8000);
   };
   return (
     <button className="moment__share" onClick={go}>
-      {said || "Share this win"}
+      {said || "Share this result"}
     </button>
   );
 }
@@ -154,9 +154,8 @@ export default function Moments({ markets }) {
             const p = paid(by.current[x.market], now());
             push({ id: x.market, kind: "paid", market: x.market, share: p?.share, x: p?.x, claim_tx: s.claim_tx, until: now() + 14 });
             sfx.coin();
-            rain();
-            // The balance counts up as the coins land.
-            setTimeout(() => dispatchEvent(new Event("sealed-balance")), 900);
+            // The balance counts up as the coins land. Asked twice: the first answer can come before the payout is counted.
+            for (const ms of [900, 4000]) setTimeout(() => dispatchEvent(new Event("sealed-balance")), ms);
           }
         } catch {}
       }
@@ -213,7 +212,7 @@ export default function Moments({ markets }) {
               <p>
                 <strong>{c.kind === "off" ? "Round called off." : "Your position is back."}</strong>{" "}
                 {c.kind === "off"
-                  ? `No price arrived in time, so nobody won or lost. Your position goes back to your wallet${c.at ? ` at ${hour(c.at)}` : ""}, on its own.`
+                  ? `No price arrived in time, so nothing was settled. Your position goes back to your wallet${c.at ? ` at ${hour(c.at)}` : ""}, on its own.`
                   : "That round was called off, and your test dollars are in your wallet again."}{" "}
                 {c.kind === "refunded" && onChain(c.refund_tx) && (
                   <a href={tx(c.refund_tx)} target="_blank" rel="noreferrer">
@@ -228,16 +227,16 @@ export default function Moments({ markets }) {
             <div key={c.id} className="moment moment--won">
               {close}
               <p className="moment__big">
-                You won.
+                In the money.
                 {c.streak >= 2 && <span className="moment__streak">{c.streak} in a row</span>}
               </p>
               <p>
-                {m ? `${sideName(m.outcome)} won. ` : ""}
+                {m ? `${closed(m.outcome)}. ` : ""}
                 {p
                   ? `Your share is $${money(p.share * c.won)}, ${times(p.x)} your position. It is on its way to your wallet.`
                   : m?.reveal_end_ts
-                    ? `The winners are opening their positions. The pool is split in ${clock(m.reveal_end_ts - t)}.`
-                    : "The pool is being split between the winners."}
+                    ? `The correct side is opening its positions. The pool settles in ${clock(m.reveal_end_ts - t)}.`
+                    : "The pool is settling to the correct side."}
               </p>
             </div>
           );
@@ -245,7 +244,7 @@ export default function Moments({ markets }) {
           <div key={c.id} className="moment moment--lost">
             {close}
             <p>
-              <strong>{m ? `${sideName(m.outcome)} won this round.` : "Not this round."}</strong> Your position stays hidden for good.
+              <strong>{m ? `${closed(m.outcome)}.` : "Not this round."}</strong> Your position expired and stays sealed for good.
             </p>
           </div>
         );

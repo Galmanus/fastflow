@@ -34,7 +34,9 @@ export function clock(secs) {
 }
 
 export const short = (s, n = 4) => (s && s.length > n * 2 + 1 ? `${s.slice(0, n)}…${s.slice(-n)}` : s || "");
-export const sideName = (side) => (side === "yes" ? "Up" : "Down");
+export const sideName = (side) => (side === "yes" ? "Long" : "Short");
+/** How a round ended, in words: the result is a fact about the price, not a winner. */
+export const closed = (side) => (side === "yes" ? "Closed higher" : "Closed lower");
 
 // Practice rounds have no transactions to show.
 export const onChain = (sig) => !!sig && sig !== "practice";
@@ -76,6 +78,8 @@ export function view(markets, asset, t, secs = null) {
   const first = (list, key) => list.sort((a, b) => key(a) - key(b))[0] || null;
   return {
     next: first(live.filter((m) => m.lock_ts - t > GUARD), (m) => m.lock_ts),
+    // Positions are closed and the round has not started: the last seconds before the lock.
+    closing: first(live.filter((m) => m.lock_ts > t && m.lock_ts - t <= GUARD), (m) => m.lock_ts),
     playing: first(live.filter((m) => m.lock_ts <= t && t < m.end_ts), (m) => -m.lock_ts),
     finishing: first(live.filter((m) => m.end_ts <= t && t - m.end_ts < 100), (m) => -m.end_ts),
     past: mine.filter((m) => m.outcome || m.stage === "void").sort((a, b) => b.end_ts - a.end_ts),

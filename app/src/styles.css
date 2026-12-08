@@ -116,6 +116,19 @@ a {
   letter-spacing: -0.035em;
   white-space: nowrap;
 }
+.nav__name {
+  display: flex;
+  flex-direction: column;
+  line-height: 1;
+}
+.nav__mark small {
+  margin-top: 3px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  opacity: 0.86;
+}
 .coin {
   position: relative;
   flex: none;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
-import { usd, clock, sideName, calledOff, tierName } from "../market.js";
+import { usd, clock, sideName, closed, calledOff, tierName } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { sfx } from "../sfx.js";
 import Arena from "./Arena.jsx";
@@ -47,7 +47,7 @@ function useReadings(asset, quick) {
 // The round being played, as a playing field: the start price is the line across the
 // middle, Up owns the top half and Down the bottom, and the ball is the price.
 export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs, quick, rounds, idle }) {
-  const { playing, finishing, next, past } = rounds;
+  const { playing, finishing, next, past, closing } = rounds;
   const t = useNow(200);
   const readings = useReadings(asset, quick);
   const tickets = useTickets();
@@ -118,8 +118,8 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
     const done = r.outcome != null;
     you =
       mine.length === 1
-        ? `Your ${sideName(mine[0].side)} ${done ? (ahead ? "won" : "lost") : ahead ? "is winning" : "is behind"}`
-        : `${ahead} of your ${mine.length} positions ${done ? "won" : "are winning"}`;
+        ? `Your ${sideName(mine[0].side).toLowerCase()} ${done ? (ahead ? "was paid" : "expired") : ahead ? "is ahead" : "is behind"}`
+        : `${ahead} of your ${mine.length} positions ${done ? "were paid" : "are ahead"}`;
   }
 
   // Your side taking the lead, or losing it, is heard as well as seen.
@@ -141,10 +141,15 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
       ? null
       : queued
         ? "Your round is next. It starts when this one ends."
-        : "This round is locked. Take a side in the next one.";
+        : "This round is locked. Trade the next one.";
 
   let note = null;
-  if (!r) note = next ? `The ${past.length ? "next" : "first"} round starts in ${clock(next.lock_ts - t)}.` : idle || "No round is running right now.";
+  if (!r)
+    note = closing
+      ? `Positions are locked. The round starts in ${clock(closing.lock_ts - t)}.`
+      : next
+        ? `The ${past.length ? "next" : "first"} round starts in ${clock(next.lock_ts - t)}.`
+        : idle || "No round is running right now.";
   else if (!stamped && calledOff(r, t)) note = "No price arrived in time, so this round is called off. Every position in it is refunded.";
   else if (!stamped && finishing) note = "Time. Reading the final price.";
   else if (!stamped && start == null) note = "The round has started. Reading the starting price.";
@@ -183,7 +188,7 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
           <span className="stage__delta" key={side}>
             {g.diff > 0 ? <Up /> : g.diff < 0 ? <Down /> : null}
             {g.diff === 0
-              ? "Level with the start. Level counts as Down."
+              ? "Level with the start. Level settles as lower."
               : `$${usd(Math.abs(g.diff), asset)} ${g.diff > 0 ? "above" : "below"} the start`}
           </span>
         )}
@@ -193,10 +198,10 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
       <div className="field" key={r?.market || "idle"}>
         <Arena data={g?.arena || null} />
         <span className="field__label field__label--up">
-          Up wins <Up />
+          Longs paid <Up />
         </span>
         <span className="field__label field__label--down">
-          Down wins <Down />
+          Shorts paid <Down />
         </span>
         {g && (
           <div className="field__start">
@@ -212,7 +217,7 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
         )}
         {stamped && (
           <div className="field__note">
-            <p className="stamp">{sideName(stamped.outcome)} wins</p>
+            <p className="stamp">{closed(stamped.outcome)}</p>
           </div>
         )}
       </div>

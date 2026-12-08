@@ -56,7 +56,7 @@ export default function Book({ round, mine, cost }) {
                   <Seal />
                   {short(c.commitment, 4)}
                 </Hash>
-                <span className="book__who">{me ? "you" : c.house ? "house" : "trader"}</span>
+                <span className="book__who">{me ? "you" : c.house ? "maker" : "trader"}</span>
                 <span className="book__size">${money(cost)}</span>
                 {me ? (
                   <span className={`book__side book__side--${me.side}`}>

@@ -12,17 +12,17 @@ import { Arrow } from "./icons.jsx";
 // ends and is paid after it. The node does both on its own; "Collect" is the way by hand.
 function status(t, m, now) {
   if (t.state === "sending") return ["Sealing.", null];
-  if (t.state === "paid" || t.auto === "paid") return ["Won and paid.", null];
+  if (t.state === "paid" || t.auto === "paid") return ["Paid.", null];
   if (t.state === "refunded") return ["Called off. Your position is back in your wallet.", null];
-  if (!m) return [t.result === "won" ? "Won." : t.result === "lost" ? "Lost. It stays sealed for good." : "Sealed.", null];
+  if (!m) return [t.result === "won" ? "Correct side." : t.result === "lost" ? "Expired. It stays sealed for good." : "Sealed.", null];
   if (calledOff(m, now)) return ["Called off: no price arrived in time. Your position is refunded on its own.", null];
   const lock = m.lock_ts ?? m.close_ts;
   const end = m.end_ts ?? m.close_ts;
   if (!m.outcome) return [now < lock ? "Sealed. Waiting for the start." : now < end ? "Live." : "Waiting for the final price.", null];
-  if (t.side !== m.outcome) return ["Lost. It stays sealed for good.", null];
-  if (t.state === "revealed") return [now < m.reveal_end_ts ? "Won. Opened, and paid when the pool is split." : "Won. Paying out now.", now >= m.reveal_end_ts ? "pay" : null];
-  if (t.auto === "waiting" || t.auto === "revealed") return ["Won. Your share is on its way.", null];
-  return now < m.reveal_end_ts ? ["Won. Collect it before the pool is split.", "collect"] : ["Won, but the time to collect ran out.", null];
+  if (t.side !== m.outcome) return ["Expired. It stays sealed for good.", null];
+  if (t.state === "revealed") return [now < m.reveal_end_ts ? "Correct side. Opened, and paid when the pool settles." : "Correct side. Paying out now.", now >= m.reveal_end_ts ? "pay" : null];
+  if (t.auto === "waiting" || t.auto === "revealed") return ["Correct side. Your share is on its way.", null];
+  return now < m.reveal_end_ts ? ["Correct side. Collect it before the pool settles.", "collect"] : ["Correct side, but the time to collect ran out.", null];
 }
 
 function Call({ t, m, now }) {

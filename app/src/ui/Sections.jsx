@@ -10,7 +10,7 @@ const ROWS = [
   ["How the pool is splitting", "Public, live, for anyone to read", "Hidden until the round ends, from us too"],
   ["Trading at the last second", "Possible, and bots are the fastest", "Not possible. The book locks before the round starts"],
   ["That you took a position", "Public", "Public. Your wallet pays for it"],
-  ["A position that lost", "Public", "Never opened"],
+  ["A position that expired", "Public", "Never opened"],
 ];
 
 const NEW = [
@@ -21,6 +21,7 @@ const NEW = [
   "Payouts locked in time that arrive on their own, with no claim button",
   "One-tap positions from a wallet made in the browser, with no sign-up",
   "The engine as a service: an open API and a round any site can embed",
+  "A drawn guide to how a market works and what it pays, and an invite with a QR code that opens the same market on any phone",
   "This page, the copy-bot run and every number on it",
 ];
 
@@ -30,7 +31,7 @@ export default function Sections({ asset, length }) {
   return (
     <>
       <section className="sheet__part" id="how">
-        <h2>How to play, and how you win</h2>
+        <h2>How a market works, and what it pays</h2>
         <Tutorial />
         <p className="fine">
           The round on screen runs for {length} on {asset}. A round under five minutes starts and finishes on Binance one-second candles:
@@ -106,7 +107,7 @@ export default function Sections({ asset, length }) {
         <p className="fine">
           The limits, plainly. Your side is locked with the drand network's public clock: opening it early would take most of that
           network working together. Once a round ends, the node that pays you can read the side of every position set to be paid on its
-          own, the losing ones included. And since only winners open their positions, a position that never opens was most likely a loser.
+          own, the expired ones included. And since only the correct side opens its positions, a position that never opens was most likely on the other side.
         </p>
       </section>
 
@@ -144,7 +145,7 @@ export default function Sections({ asset, length }) {
             <h3>Falcon signs</h3>
             <p>
               A signature built to hold against quantum computers. The oracle signs every result with it, your browser signs where
-              your winnings go, and the Solana program checks both itself. Every position uses it.
+              your payout goes, and the Solana program checks both itself. Every position uses it.
             </p>
           </div>
           <div>

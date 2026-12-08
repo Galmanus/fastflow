@@ -40,3 +40,12 @@ test("round lengths read as people say them", () => {
   assert.deepEqual([10, 60, 120, 300, 3600].map(tierName), ["10 s", "1 min", "2 min", "5 min", "1 h"]);
   assert.deepEqual([10, 60, 120, 3600].map(span), ["10 seconds", "one minute", "2 minutes", "one hour"]);
 });
+
+test("a round that closed its positions and has not started yet is the closing one", () => {
+  const m = (lock) => ({ market: `m-${lock}`, asset: "BTC", round_secs: 10, lock_ts: lock, end_ts: lock + 10 });
+  const one = [m(1003)];
+  assert.equal(view(one, "BTC", 1000, 10).next, null);
+  assert.equal(view(one, "BTC", 1000, 10).closing.market, "m-1003");
+  assert.equal(view(one, "BTC", 1003, 10).closing, null);
+  assert.equal(view([m(1030)], "BTC", 1000, 10).closing, null);
+});
