@@ -119,6 +119,18 @@ const SEED_MIN_RELAYER_LAMPORTS: u64 = 50_000_000;
 const PLAY_GRANT_TO: u64 = 20_000_000;
 const PLAY_APPROVE: u64 = 1_000_000_000;
 const PLAY_MIN_ALLOWANCE: u64 = 100_000_000;
+/// The same three amounts for a pool whose ticket costs `ticket`: unchanged while a ticket is
+/// about a dollar, and a hundred tickets of play dollars (ten thousand approved, twenty kept
+/// approved) once the pool's note is larger.
+fn play_grant_to(ticket: u64) -> u64 {
+    if 2 * ticket <= PLAY_GRANT_TO { PLAY_GRANT_TO } else { 100 * ticket }
+}
+fn play_approve(ticket: u64) -> u64 {
+    if 100 * ticket <= PLAY_APPROVE { PLAY_APPROVE } else { 10_000 * ticket }
+}
+fn play_min_allowance(ticket: u64) -> u64 {
+    if 20 * ticket <= PLAY_MIN_ALLOWANCE { PLAY_MIN_ALLOWANCE } else { 20 * ticket }
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Member {
@@ -244,6 +256,9 @@ struct State {
     tickets: Vec<TicketSecret>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     house: Option<HouseKey>,
+    /// The pool the engine was set up with, once `stake-pool` put a larger one in `pool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pool_small: Option<String>,
 }
 
 fn dir() -> PathBuf {
@@ -455,6 +470,7 @@ fn main() {
     match cmd {
         "setup" => setup(arg(&a, "--members").map(|n| n.parse().unwrap()).unwrap_or(4)),
         "add-members" => add_members(need(&a, "--n").parse().unwrap()),
+        "stake-pool" => stake_pool(need(&a, "--note").parse().unwrap_or_else(|_| die("--note must be a number of base units")), flag(&a, "--dry")),
         "resolver" => resolver(),
         "create" => {
             let close_at = match (arg(&a, "--close-at"), arg(&a, "--close-in")) {
@@ -604,6 +620,50 @@ fn setup(n: usize) {
     });
     add_members(n);
     println!("pool {pool}\nmint {}\nmembers {n}", mint.pubkey());
+}
+
+/// A second pool on the same test dollar, with a larger note and no fee, under an authority
+/// of its own (a pool's address is its authority and its mint). A market takes its ticket
+/// from the pool in state.json when it is created, so from here on a position costs `note`;
+/// markets already open keep theirs. The first pool stays in state as `pool_small`.
+/// `--dry` only says what the new pool's accounts cost in rent.
+fn stake_pool(note: u64, dry: bool) {
+    let r = rpc();
+    let s = load();
+    assert!(!s.pool.is_empty(), "run `vsm setup` first");
+    let relayer = key(&s.relayer);
+    let (mint, treasury) = (pkey(&s.mint), pkey(&s.treasury));
+    let first = pkey(s.pool_small.as_deref().unwrap_or(&s.pool));
+    // what the first pool's three accounts hold in rent is what the new one's will
+    let rent: u64 = [first, v2::tree_address(&first), v2::vault_address(&first)]
+        .iter()
+        .map(|a| r.client.get_account(a).map(|x| x.lamports).unwrap_or_else(|e| die(&format!("{a}: {e}"))))
+        .sum();
+    let relayer_lamports = r.client.get_balance(&relayer.pubkey()).unwrap_or(0);
+    if dry {
+        println!("{}", serde_json::json!({"dry_run": true, "rent_lamports": rent, "relayer_lamports": relayer_lamports, "note": note}));
+        return;
+    }
+    let path = dir().join("stakes.json");
+    let authority = if path.exists() { key(&path.to_string_lossy()) } else { new_key("stakes").0 };
+    let pool = v2::pool_address(&authority.pubkey(), &mint);
+    if r.client.get_account(&pool).is_err() {
+        let have = r.client.get_balance(&authority.pubkey()).unwrap_or(0);
+        // and what the authority itself must keep to stay rent-exempt once the three are paid for
+        let need = rent + 1_000_000;
+        if have < need {
+            land(&r, "fund the larger pool's authority", &[system_instruction::transfer(&relayer.pubkey(), &authority.pubkey(), need - have)], &relayer, &[]);
+        }
+        land(&r, "initialize the larger pool", &[v2::initialize_ix(&authority.pubkey(), &mint, &treasury, note, 0, K_MIN)], &authority, &[]);
+    }
+    let p = r.pool(&pool).unwrap_or_else(|e| die(&format!("the larger pool: {e}")));
+    with_state(|s| {
+        if s.pool != pool.to_string() {
+            s.pool_small = Some(s.pool.clone());
+            s.pool = pool.to_string();
+        }
+    });
+    println!("{}", serde_json::json!({"pool": pool.to_string(), "note": p.note_amount, "ticket": p.note_amount - p.fee(), "rent_lamports": rent}));
 }
 
 /// `n` new members in the existing pool: each gets one test dollar, is approved,
@@ -1598,7 +1658,7 @@ fn ticket_amount(r: &Rpc, s: &State) -> u64 {
 /// Nothing left to set up: the account exists, holds two tickets or more, and the
 /// relayer's allowance is not running out.
 fn play_ready(a: &PlayAccount, ticket: u64) -> bool {
-    a.exists && a.balance >= 2 * ticket && a.allowance >= PLAY_MIN_ALLOWANCE
+    a.exists && a.balance >= 2 * ticket && a.allowance >= play_min_allowance(ticket)
 }
 
 fn play_json(a: &PlayAccount, ticket: u64) -> serde_json::Value {
@@ -1653,8 +1713,8 @@ fn play_start(owner: &Pubkey) {
     let mint = pkey(&s.mint);
     let ticket = ticket_amount(&r, &s);
     let a = play_account(&r, &s, owner);
-    let to_mint = if a.balance < 2 * ticket { PLAY_GRANT_TO.saturating_sub(a.balance) } else { 0 };
-    let to_approve = if a.allowance < PLAY_MIN_ALLOWANCE { PLAY_APPROVE } else { 0 };
+    let to_mint = if a.balance < 2 * ticket { play_grant_to(ticket).saturating_sub(a.balance) } else { 0 };
+    let to_approve = if a.allowance < play_min_allowance(ticket) { play_approve(ticket) } else { 0 };
     let mut ixs = vec![];
     if !a.exists {
         ixs.push(v2::create_ata_ix(&relayer.pubkey(), owner, &mint));
@@ -3588,6 +3648,13 @@ mod tests {
         // a URL that names mainnet is never waved through, stamp or not
         let mainnet = "https://api.mainnet-beta.solana.com";
         assert!(!cluster_stamp_holds(&cluster_stamp(mainnet, H), mainnet, H));
+    }
+
+    #[test]
+    fn a_larger_pool_gets_a_larger_grant_and_the_first_one_keeps_its_own() {
+        assert_eq!((play_grant_to(980_300), play_approve(980_300), play_min_allowance(980_300)), (20_000_000, 1_000_000_000, 100_000_000));
+        // a hundred-dollar ticket: ten thousand play dollars, a million approved, two thousand kept approved
+        assert_eq!((play_grant_to(100_000_000), play_approve(100_000_000), play_min_allowance(100_000_000)), (10_000_000_000, 1_000_000_000_000, 2_000_000_000));
     }
 
     #[test]
