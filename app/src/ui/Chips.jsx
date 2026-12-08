@@ -12,13 +12,15 @@ export default function Chips({ round, mine }) {
   useEffect(() => {
     let alive = true;
     setList(null);
+    // Each read costs the node a scan on Solana: not while the tab is hidden, and not too often.
     const pull = () =>
+      document.hidden ||
       node
         .tickets(round.market)
         .then((l) => alive && setList(l))
         .catch(() => {});
     pull();
-    const iv = setInterval(pull, 3000);
+    const iv = setInterval(pull, 5000);
     return () => {
       alive = false;
       clearInterval(iv);

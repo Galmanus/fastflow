@@ -94,7 +94,9 @@ export default function App() {
   // Where the player is in the game: picking, watching, or being paid.
   const mine = (m) => !!m && tickets.some((x) => x.market === m.market && x.state !== "sending");
   const tense = mine(playing);
-  const step = mine(finishing) || (mine(past[0]) && t - past[0].end_ts < 30) ? 3 : tense || mine(next) ? 2 : 1;
+  // Step three lasts until the pot of the player's last round has been split, and a little longer.
+  const settling = mine(past[0]) && t < (past[0].reveal_end_ts || past[0].end_ts) + 30;
+  const step = mine(finishing) || settling ? 3 : tense || mine(next) ? 2 : 1;
 
   return (
     <>

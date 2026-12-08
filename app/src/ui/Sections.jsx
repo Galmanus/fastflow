@@ -57,7 +57,7 @@ export default function Sections({ asset, length }) {
       <section className="sheet__part" id="bots">
         <h2>Built so a bot has nothing to work with</h2>
         <p className="lede">
-          In an open five-minute market a bot can copy a good player the second they bet, or wait for the last second, read which side
+          In an open short market a bot can copy a good player the second they bet, or wait for the last second, read which side
           has more money and jump in. Here there is no last second, and nothing to read.
         </p>
         <div className="versus">
@@ -131,7 +131,7 @@ export default function Sections({ asset, length }) {
           This page is one screen on top of an open engine. A community site, a wallet or a trading app can run the same rounds for
           its own users, and every pick, result and payout still settles on Solana.
         </p>
-        <div className="pair">
+        <div className="pair pair--cards">
           <div>
             <h3>Embed it</h3>
             <p>One line of HTML puts a live round inside another page. Its visitors play without leaving it.</p>
@@ -154,7 +154,7 @@ export default function Sections({ asset, length }) {
 
       <section className="sheet__part" id="hood">
         <h2>What keeps it sealed: Falcon and STARK</h2>
-        <div className="pair">
+        <div className="pair pair--cards">
           <div>
             <h3>Falcon signs</h3>
             <p>
@@ -167,7 +167,7 @@ export default function Sections({ asset, length }) {
             <p>
               A proof that a pick was paid for, without showing which wallet paid. Solana checks the whole proof itself, across{" "}
               {falconFacts.verifyTxs} transactions. A pick sealed this way took {mins} minutes in our run, so it is for markets that
-              stay open longer than a five-minute round.
+              stay open longer than a short round.
             </p>
           </div>
           <div>

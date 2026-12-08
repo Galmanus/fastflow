@@ -1239,6 +1239,26 @@ a {
   grid-template-columns: repeat(3, 1fr);
   gap: 24px;
 }
+.pair--cards {
+  gap: 16px;
+}
+.pair--cards > div {
+  padding: 22px 24px 24px;
+  border-radius: 24px;
+  background: var(--paper-2);
+}
+.pair--cards > div:nth-child(1) {
+  background: var(--up-wash);
+}
+.pair--cards > div:nth-child(2) {
+  background: #fff4c7;
+}
+.pair--cards > div:nth-child(3) {
+  background: var(--down-wash);
+}
+.pair--cards p {
+  color: var(--ink);
+}
 .specs {
   display: flex;
   flex-wrap: wrap;

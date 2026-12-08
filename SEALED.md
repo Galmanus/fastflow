@@ -34,6 +34,23 @@ want to offer a pool their own users can trust.
 One tap is enough to play: the page makes a wallet in the browser and the relayer pays the fees, so a newcomer needs no SOL, no
 extension and no sign-up. Solflare and Phantom work too.
 
+## One real round, played from the public site
+
+Devnet, 8 Dec 2026 (UTC), market [`8h82Zms1…`](https://explorer.solana.com/address/8h82Zms1X1xZefL6C6AVHWr7PTqpPbchYfFsd7GjAgAf?cluster=devnet),
+"Will SOL/USD be higher at 02:35 UTC than at 02:30 UTC". Two browsers with fresh play wallets picked opposite sides.
+
+| Step | What happened | Transaction |
+|---|---|---|
+| House seeds | One pick on each side, sealed | [`671FsNUL…`](https://explorer.solana.com/tx/671FsNULEZZmrfZUNkC4yH9pFhEyo4Pgt9yS3fQtAkmpRS1mPH4vyA3WzwJNwug3tRyC5mDVEVzRypfKTCH1jtss?cluster=devnet) |
+| Player picks Up | One transaction, side not on chain | [`4jaczdQ4…`](https://explorer.solana.com/tx/4jaczdQ4Loxa4rEf1LeAJ7pfQLhHFx9wFDxzoxFVH7t3AJPMwcPMW8pECGAQcPCdnbZJKSb83Xo1yJWzZbfTDWhg?cluster=devnet) |
+| Player picks Down | One transaction, side not on chain | [`A6r1W7b6…`](https://explorer.solana.com/tx/A6r1W7b64aGjXkcJhTMufFrzta8JbuLQLVPA4U7LmtFR8uzcsiwNMU4eEAfcW88782hNWm3kamXG5YV1metQLGB?cluster=devnet) |
+| Start | First price at or after the lock: $59.5114, published 13 s after it | read by the oracle |
+| Result | Finish $59.6403, published 18 s after the end. Up, signed with Falcon and checked by the program | [`3R4Jy6Lr…`](https://explorer.solana.com/tx/3R4Jy6LrRtNo2zc7MHkgmKVxUQJ7KMtVeBT752MRSaCTxT6nk2vDsdGNHEF4oQetRRCWNx3JmWRPBrNHEYeg1ToV?cluster=devnet) |
+| Reveal | The collector opens the winner's note 5 s after the result | [`78C4cfEw…`](https://explorer.solana.com/tx/78C4cfEw2rD9EF2UEPv7qqYS5fqsuhNJXfs6N9y1UBBzFEcknwuhhhWPXGX4ndAqVMXqKamrxHRiLcUtEcRk2EU?cluster=devnet) |
+| Payout | $1.96 to the winner's wallet, 2.00x the pick, with nobody clicking anything | [`3QWh7imk…`](https://explorer.solana.com/tx/3QWh7imk9SJV1rtvEShU5U6BPrQZbLWATPV3iSiysuRDTnj1NXqXJjkf9gqcmmCrXbUa9QKfkuTLVN5zs1UdR2Tf?cluster=devnet) |
+
+The Down pick and the house's Down seed were never opened: on chain they are still two sealed commitments.
+
 ## What is new in this hackathon
 
 Everything from commit `d9ce602` (7 Dec 2026) onwards.
