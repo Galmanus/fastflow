@@ -6,9 +6,9 @@ settles, so nobody can copy it or trade against it, and the correct side is paid
 
 Built for the Solana Foundation Perps and Prediction Markets hackathon, on top of the Vineland privacy layer.
 
-- What it is, with the live market in the page: https://vineland-sealed.vercel.app
-- Trade it: https://vineland-sealed.vercel.app/app (Solana devnet, test dollars, no wallet needed)
-- Put it in your own page: https://vineland-sealed.vercel.app/build
+- What it is, with the live market in the page: https://vineland-fastflow.vercel.app
+- Trade it: https://vineland-fastflow.vercel.app/app (Solana devnet, test dollars, no wallet needed)
+- Put it in your own page: https://vineland-fastflow.vercel.app/build
 - Program on devnet: [`BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N`](https://explorer.solana.com/address/BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N?cluster=devnet)
 
 ## The problem
@@ -169,7 +169,7 @@ The limits, plainly:
 ## The engine for other apps
 
 The site is one client of an open HTTP API. `/app?embed=1` renders the round alone for an iframe, and
-[`/build`](https://vineland-sealed.vercel.app/build) shows it running inside another page with the snippet and the routes.
+[`/build`](https://vineland-fastflow.vercel.app/build) shows it running inside another page with the snippet and the routes.
 A position reaches the API as a commitment. Its side reaches the API only inside a note that stays locked until the round ends.
 
 Where this goes: any app that wants an instant market for its own users (a wallet, a community, a trading app) asks the engine for

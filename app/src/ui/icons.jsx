@@ -14,14 +14,11 @@ export const Down = (p) => (
 export const Arrow = ({ side, ...p }) => (side === "yes" ? <Up {...p} /> : <Down {...p} />);
 
 // The fastflow mark: the two f's of the name, joined by one bar, on an ink tile.
+// The mark: a round closing. A countdown ring around the point the price is read at.
 export const Mark = (p) => (
   <svg className="ff" viewBox="0 0 44 44" aria-hidden="true" {...p}>
-    <rect width="44" height="44" rx="11" fill="var(--ink)" />
-    <g fill="none" stroke="var(--paper)" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M15.500 33.500V16.500a5.500 5.500 0 0 1 5.500-5.500h.500" />
-      <path d="M26.500 33.500V16.500a5.500 5.500 0 0 1 5.500-5.500h.500" />
-      <path d="M10 21h21.500" />
-    </g>
+    <circle cx="22" cy="22" r="16.5" fill="none" stroke="var(--ink)" strokeWidth="7" strokeDasharray="78 200" strokeLinecap="round" transform="rotate(-90 22 22)" />
+    <circle cx="22" cy="22" r="5.2" fill="var(--ink)" />
   </svg>
 );
 

@@ -1,28 +1,48 @@
-# fastflow
+<p align="center">
+  <img src="docs/media/mark.svg" width="64" alt="">
+</p>
 
-**The ten-second market.**
+<h1 align="center">fastflow</h1>
 
-fastflow is an instant prediction exchange on Solana devnet. Buy (long) or sell (short) where BTC, ETH or SOL closes in the next
-10 seconds, 1 minute, 5 minutes or 1 hour. Every order is sealed on Solana until its round settles (a sealed parimutuel pool), so
-nobody can copy it or trade against it, and the correct side is paid automatically. Every result and payout is signed with Falcon
-(FN-DSA-512, post-quantum) and verified by the Solana program. The money is test dollars on devnet: free, and worth nothing
-outside the site.
+<p align="center"><b>The ten-second market.</b></p>
 
-**The problem.** In a short market on a public chain every trade is a signal the moment it lands. We pointed a copy bot at a
-trader in an open market on devnet: it read the trader's side from the transaction and copied it 3.1 s later. Pointed at a sealed
-market, the same bot found 0 signals of a side and did not trade.
+<p align="center">
+  Buy or sell where Bitcoin, Ethereum or Solana closes next.<br>
+  Every order sealed on Solana until its round settles. Every result and payout signed post-quantum.
+</p>
 
-**What is new.** Built for the Solana Foundation Perps and Prediction Markets hackathon. Everything from commit `d9ce602`
-(7 Dec 2026) onwards is hackathon work: the market program, the rounds oracle, the engine's HTTP API, the collector, the trader's
-Falcon key in the browser and the site. It stands on the Vineland privacy layer, built before.
+<p align="center">
+  <a href="https://vineland-fastflow.vercel.app"><b>Live</b></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://vineland-fastflow.vercel.app/app">Trade</a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://vineland-fastflow.vercel.app/build">Build on it</a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://explorer.solana.com/address/BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N?cluster=devnet">Program</a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="#video">Video</a>
+</p>
 
-- Live, with the market running in the page: https://vineland-sealed.vercel.app
-- The market: https://vineland-sealed.vercel.app/app (Solana devnet, test dollars, no wallet needed)
-- For builders, the market inside another page: https://vineland-sealed.vercel.app/build
-- Program on devnet: [`BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N`](https://explorer.solana.com/address/BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N?cluster=devnet)
-- Demo video: VIDEO_LINK
+<p align="center">
+  <img src="docs/media/landing.png" alt="The fastflow landing page with the live market in it" width="880">
+</p>
 
-![The fastflow landing page with the live market running in it](docs/media/landing.png)
+<p align="center"><sub>Solana devnet. Test dollars: free, worth nothing outside the site. Built for the Solana Foundation Perps and Prediction Markets hackathon.</sub></p>
+
+<br>
+
+**What it is.** An instant prediction exchange: buy (long) or sell (short) the next 10 seconds, 1 minute, 5 minutes or 1 hour of
+BTC, ETH or SOL. Each round is a sealed parimutuel pool: nobody can read a side until it settles, so nobody can copy an order or
+trade against it, and the correct side is paid on its own. Results and payouts are signed with Falcon (FN-DSA-512) and verified
+by the Solana program.
+
+**Zero friction.** No sign-up, nothing to install. The first tap makes a wallet in the browser and funds it with test dollars; the
+relayer pays every fee, so a trader never holds SOL. Phantom and Solflare connect too.
+
+**What is new.** Everything from commit `d9ce602` (7 Dec 2026) onwards is hackathon work. It stands on the Vineland privacy layer,
+built before ([`VINELAND.md`](VINELAND.md)).
+
+<a id="video"></a>**Video.** VIDEO_LINK
 
 ## The problem, measured
 
