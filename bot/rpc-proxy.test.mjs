@@ -224,3 +224,25 @@ test("a send goes ahead of reads that are waiting their turn", async (t) => {
   await Promise.all([...reads, send]);
   assert.equal(rpc.seen.map((m) => m.method).indexOf("sendTransaction"), 1);
 });
+
+test("a caller's connection left idle for six seconds is still open", async (t) => {
+  // The Solana client keeps its connections for 90 s. A door that drops an idle one sooner
+  // makes the client's next request fail with "connection closed before message completed".
+  const rpc = await standIn();
+  const d = await door(t, rpc);
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  t.after(() => agent.destroy());
+  const ask = () =>
+    new Promise((resolve, reject) => {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSlot", params: [] });
+      const req = http.request(d.url, { method: "POST", agent, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(req.reusedSocket));
+      });
+      req.on("error", reject);
+      req.end(body);
+    });
+  assert.equal(await ask(), false); // the first request opens the connection
+  await sleep(6000);
+  assert.equal(await ask(), true, "the door dropped the idle connection");
+});

@@ -8,6 +8,13 @@
 #   scripts/sealed-stack.sh status    # what is up, the node's health, the tunnel, what the site points at
 #   scripts/sealed-stack.sh publish   # copy app/dist to the site folder and deploy it, pointed at the tunnel
 #   scripts/sealed-stack.sh stop      # stop everything this script started
+#   scripts/sealed-stack.sh restart oracle   # stop one of them and start it again (new settings, a new build)
+#   scripts/sealed-stack.sh install   # take the engine built in client/target/debug into use (then restart node and oracle)
+#
+# The stack runs its own copy of the engine ($BIN), so building or testing in client/ never
+# swaps the program under a running round.
+#
+# ASSETS picks the markets the oracle runs (default SOL,BTC,ETH).
 #
 # The site reads the node's address from /node.json. A quick tunnel gets a new address every
 # time it starts, so the watcher deploys node.json again whenever the address changes. It
@@ -25,6 +32,8 @@ SITE="${SITE:-$STATE/site}"
 PORT="${PORT:-8799}"
 RPC_PORT="${RPC_PORT:-8898}"
 CLOUDFLARED="${CLOUDFLARED:-$HOME/.vineland/bin/cloudflared}"
+ASSETS="${ASSETS:-SOL,BTC,ETH}"
+BIN="${BIN:-$STATE/bin}"
 VERCEL="${VERCEL:-pnpm dlx vercel@68.7.0}"
 NAMES="rpc-proxy node oracle autocollect tunnel republish"
 mkdir -p "$RUN"
@@ -69,14 +78,40 @@ publish() {
   echo "$(date -u +%FT%TZ) published: the site points at $url"
 }
 
+# stop_one <name>: the keeper is its own session leader, so its group takes the keeper and what it runs.
+stop_one() {
+  if alive "$1"; then
+    kill -TERM -- "-$(cat "$RUN/$1.pid")" 2>/dev/null || kill -TERM "$(cat "$RUN/$1.pid")" 2>/dev/null || true
+    echo "$1: stopped"
+  fi
+  rm -f "$RUN/$1.pid"
+}
+
 case "${1:-status}" in
+  restart)
+    case " $NAMES " in *" ${2:-} "*) ;; *) echo "usage: $0 restart <one of: $NAMES>" >&2; exit 2 ;; esac
+    stop_one "$2"
+    sleep 1
+    exec "$0" start
+    ;;
+  install)
+    mkdir -p "$BIN"
+    for b in vsm vsm-node; do
+      [ -x "$ROOT/client/target/debug/$b" ] || { echo "install: no $b in client/target/debug (cargo build --bin vsm --bin vsm-node)" >&2; exit 1; }
+      # written beside the old one and moved over it, so a running copy is never half-written
+      strip --strip-debug -o "$BIN/$b.new" "$ROOT/client/target/debug/$b"
+      mv -f "$BIN/$b.new" "$BIN/$b"
+    done
+    ls -la "$BIN"
+    ;;
   start)
+    [ -x "$BIN/vsm" ] && [ -x "$BIN/vsm-node" ] || { echo "no engine in $BIN: run '$0 install' first" >&2; exit 1; }
     [ -x "$CLOUDFLARED" ] || { echo "no cloudflared at $CLOUDFLARED (set CLOUDFLARED=/path/to/cloudflared)" >&2; exit 1; }
     keep rpc-proxy "$ROOT/bot" env PORT="$RPC_PORT" node rpc-proxy.mjs
     sleep 1
     export VINELAND_RPC="http://127.0.0.1:$RPC_PORT" VINELAND_CLUSTER_STAMP=1
-    keep node "$ROOT/client" ./target/debug/vsm-node --bind "127.0.0.1:$PORT" --setups-per-hour 60 --setups-per-client 12
-    keep oracle "$ROOT/client" ./target/debug/vsm oracle --round 120 --reveal 40 --assets SOL --seed 1 --on-demand 60 --warmup 60 --gap 60 --tick 8
+    keep node "$ROOT/client" "$BIN/vsm-node" --bind "127.0.0.1:$PORT" --setups-per-hour 60 --setups-per-client 12
+    keep oracle "$ROOT/client" "$BIN/vsm" oracle --round 120 --reveal 40 --assets "$ASSETS" --seed 1 --on-demand 60 --warmup 60 --gap 60 --tick 8
     keep autocollect "$ROOT/bot" node autocollect.mjs
     keep tunnel "$ROOT" "$CLOUDFLARED" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT"
     if [ "${REPUBLISH:-1}" = 1 ]; then keep republish "$ROOT" "$0" watch; fi
@@ -93,14 +128,7 @@ case "${1:-status}" in
     publish
     ;;
   stop)
-    for name in $NAMES; do
-      if alive "$name"; then
-        # the keeper is its own session leader: the group takes the keeper and what it runs
-        kill -TERM -- "-$(cat "$RUN/$name.pid")" 2>/dev/null || kill -TERM "$(cat "$RUN/$name.pid")" 2>/dev/null || true
-        echo "$name: stopped"
-      fi
-      rm -f "$RUN/$name.pid"
-    done
+    for name in $NAMES; do stop_one "$name"; done
     ;;
   status)
     for name in $NAMES; do
@@ -111,7 +139,7 @@ case "${1:-status}" in
     echo "site folder points at: $(site_url)"
     ;;
   *)
-    echo "usage: $0 start|stop|status|publish" >&2
+    echo "usage: $0 start|stop|status|publish|install|restart <name>" >&2
     exit 2
     ;;
 esac

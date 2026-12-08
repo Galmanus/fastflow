@@ -20,7 +20,7 @@ html {
 }
 body {
   margin: 0;
-  background: #000;
+  background: #6a2cf5;
   color: var(--ink);
   font: 500 17px/1.5 var(--font);
   -webkit-font-smoothing: antialiased;
@@ -281,7 +281,7 @@ td code {
   height: 720px;
   border: 0;
   border-radius: 28px;
-  background: #000;
+  background: #6a2cf5;
 }
 
 @media (max-width: 1020px) {

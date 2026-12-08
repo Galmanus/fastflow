@@ -1,7 +1,7 @@
 /* Sealed. A live game on a violet field. White is information, green is Up, pink is
    Down, yellow is money and you. Depth belongs only to things you can press. */
 :root {
-  --field: #000000;
+  --field: #6a2cf5;
   --violet: #6a2cf5;
   --paper: #ffffff;
   --paper-2: #f5f1ff;

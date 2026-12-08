@@ -175,7 +175,7 @@ function send(body, tries, done) {
   req.end(body);
 }
 
-http
+const server = http
   .createServer((req, res) => {
     if (req.method === "GET") {
       res.writeHead(200, { "content-type": "application/json" });
@@ -234,3 +234,9 @@ http
     });
   })
   .listen(PORT, "127.0.0.1", () => log({ event: "start", port: PORT, upstream: UP.origin }));
+// A caller's idle connection is kept longer than the caller keeps it (the Solana client: 90 s).
+// Node's default is 5 s, and a client that reuses a connection the door has just closed fails
+// with "connection closed before message completed".
+server.keepAliveTimeout = 120_000;
+server.headersTimeout = 125_000;
+
