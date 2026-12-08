@@ -249,7 +249,7 @@ What fastflow protects, from whom, and where it stops. Written on 8 Dec 2026 fro
 
 ## Security
 
-A code review on 8 Dec 2026, not an audit. It produced two lists.
+Two read-only code reviews on 8 Dec 2026, not an audit. They produced two lists.
 
 **Checked and sound**
 
@@ -264,6 +264,9 @@ A code review on 8 Dec 2026, not an audit. It produced two lists.
   24 KiB, and it only forwards setup transactions it issued itself.
 - In the page: no HTML sinks, the message handler checks its origin, and the public site no longer accepts a node address from a
   link.
+- Signed messages: the result and payout messages are domain-separated (different tags and lengths, different keys) and their
+  byte layouts match between the client, the browser's Falcon module and the program. Refund, reveal, claim and sweep run in
+  disjoint time windows, and a paid ticket cannot be refunded. The browser's keys and salts come from `crypto.getRandomValues`.
 
 **Known and not fixed yet**
 
@@ -276,6 +279,17 @@ This is a devnet relayer holding test dollars. Each item is on the list before r
    one-transaction path used by the site does check it.
 4. The relayer's fee spending is rate-limited per wallet setup but not capped per route.
 5. Keys of the browser wallet live in the browser's local storage.
+6. The oracle does not record the outcome it signed before sending it. If a resolve transaction is slow to land and the price
+   moves, the next tick can sign the other outcome, and the first signed transaction stays valid. Rounds settled on one-second
+   candles read the same candle every time; the fix is to persist the first decision and only ever resend it.
+7. The page signs a payout to the token account the node names for the wallet. It should derive the wallet's associated token
+   account itself and refuse any other answer.
+8. `sweep` waits until every revealed winner has claimed, with no deadline, so one winner who never claims keeps the leftovers
+   locked. It needs a claim grace period.
+9. Hourly rounds read a CoinGecko spot price without checking its timestamp. Short rounds use dated one-second candles.
+10. Anyone who sees a commitment in flight can open a ticket at its address first, so `bet_direct` fails and the trader retries
+    with a new salt. Nothing is lost.
+11. One Falcon key per device: reveals write the same key hash on chain, which links that device's wins across markets.
 
 The limits below belong here too: one oracle key, one price source per round length, the node, the oracle and the collector on one
 machine, and payouts that are not private.
