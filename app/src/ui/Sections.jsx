@@ -12,8 +12,18 @@ const ROWS = [
   ["A pick that lost", "Public", "Never opened"],
 ];
 
+const NEW = [
+  "The market program: sealed picks, results and payouts signed with Falcon and checked on chain",
+  "Rounds that lock before they start, so speed is worth nothing",
+  "Payouts locked in time that arrive on their own, with no claim button",
+  "One-tap play with a wallet made in the browser, or with Solflare",
+  "The engine as a service: an open API and a round any site can embed",
+  "This page, the copy-bot run and every number on it",
+];
+
 export default function Sections({ asset, length }) {
   const o = copycat.open;
+  const mins = Math.round(sealRun.secs / 60);
   return (
     <>
       <section className="sheet__part" id="how">
@@ -115,21 +125,49 @@ export default function Sections({ asset, length }) {
         </p>
       </section>
 
-      <section className="sheet__part" id="hood">
-        <h2>Under the hood</h2>
+      <section className="sheet__part" id="engine">
+        <h2>More than a game: a market any app can run</h2>
+        <p className="lede">
+          This page is one screen on top of an open engine. A community site, a wallet or a trading app can run the same rounds for
+          its own users, and every pick, result and payout still settles on Solana.
+        </p>
         <div className="pair">
           <div>
-            <h3>The result is signed</h3>
+            <h3>Embed it</h3>
+            <p>One line of HTML puts a live round inside another page. Its visitors play without leaving it.</p>
+          </div>
+          <div>
+            <h3>Call it</h3>
+            <p>The engine answers over HTTP: list the rounds, place a sealed pick, read the result. It is sent a seal, never a side.</p>
+          </div>
+          <div>
+            <h3>Check it</h3>
+            <p>Nothing rests on our word. Each pick, each result and each payout is a Solana transaction anyone can open.</p>
+          </div>
+        </div>
+        <p className="engine__go">
+          <a className="go" href="/build.html">
+            See a round running inside another page
+          </a>
+        </p>
+      </section>
+
+      <section className="sheet__part" id="hood">
+        <h2>What keeps it sealed: Falcon and STARK</h2>
+        <div className="pair">
+          <div>
+            <h3>Falcon signs</h3>
             <p>
-              When a round ends the oracle signs Up or Down with its Falcon key, a post-quantum signature the Solana program checks
-              itself. A result without that signature is refused.
+              A signature built to hold against quantum computers. The oracle signs every result with it, your browser signs where
+              your winnings go, and the Solana program checks both itself. Every pick uses it.
             </p>
           </div>
           <div>
-            <h3>Your payout is yours</h3>
+            <h3>STARK proves</h3>
             <p>
-              Your browser holds a Falcon key of its own and signs the account your winnings go to. Anyone who copies that signature
-              and swaps the account is refused.
+              A proof that a pick was paid for, without showing which wallet paid. Solana checks the whole proof itself, across{" "}
+              {falconFacts.verifyTxs} transactions. A pick sealed this way took {mins} minutes in our run, so it is for markets that
+              stay open longer than a five-minute round.
             </p>
           </div>
           <div>
@@ -153,13 +191,24 @@ export default function Sections({ asset, length }) {
             <dt>A payout, checked on chain</dt>
             <dd>{falconFacts.claimCu.toLocaleString("en-US")} compute units</dd>
           </div>
+          <div>
+            <dt>A STARK, checked on chain</dt>
+            <dd>{falconFacts.verifyTxs} transactions</dd>
+          </div>
         </dl>
+        <p className="fine">Falcon here is FN-DSA-512, implemented ahead of the final FIPS 206 standard.</p>
+      </section>
+
+      <section className="sheet__part" id="new">
+        <h2>Built during this hackathon</h2>
+        <ul className="built">
+          {NEW.map((x) => (
+            <li key={x}>{x}</li>
+          ))}
+        </ul>
         <p className="fine">
-          Built during this hackathon: the market program with sealed picks, Falcon-signed results and payouts; rounds that lock before
-          they start; payouts that are locked in time and arrive on their own; one-tap play with a wallet made in the browser or with
-          Solflare; and this page. The program also takes picks paid through the Vineland privacy layer, which hides the wallet as
-          well; checking that proof took {Math.round(sealRun.secs / 60)} minutes in our run, so short rounds do not use it. Falcon here
-          is FN-DSA-512, implemented ahead of the final FIPS 206 standard.
+          What it stands on: the Vineland privacy layer, a shielded pool and a STARK verifier on Solana that we had before the
+          hackathon. The market program takes picks paid through it.
         </p>
       </section>
     </>

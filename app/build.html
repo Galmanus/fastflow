@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="color-scheme" content="light" />
+    <meta name="description" content="Run a sealed market inside your own site or app: one line of HTML, or an open HTTP API. Picks, results and payouts settle on Solana." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23000000'/%3E%3Ccircle cx='32' cy='35' r='18' fill='%23d9a60f'/%3E%3Ccircle cx='32' cy='30' r='18' fill='%23ffd23f'/%3E%3Ccircle cx='32' cy='30' r='7' fill='none' stroke='%231b1036' stroke-width='4'/%3E%3C/svg%3E" />
+    <title>Sealed for builders: put a sealed market in your app</title>
+  </head>
+  <body>
+    <header class="top">
+      <a class="mark" href="/"><i class="coin" aria-hidden="true"></i>Sealed</a>
+      <span class="tag">for builders</span>
+      <a class="play" href="/">Play a round</a>
+    </header>
+
+    <main class="main">
+      <article class="doc">
+        <h1>Put a sealed market in your app</h1>
+        <p class="lede">
+          The round on our home page is one screen on top of an open engine. Run the same market for your own users with one line of
+          HTML, or call the API from your own interface. Either way the picks, the results and the payouts settle on Solana.
+        </p>
+
+        <section>
+          <h2>Embed a round</h2>
+          <p>Paste this where the round should appear. It is the live market shown on this page.</p>
+          <div class="code">
+            <pre><code id="snippet"></code></pre>
+            <button id="copy" type="button">Copy</button>
+          </div>
+          <ul>
+            <li>A visitor gets a play wallet inside the frame on the first tap. There is no sign-up and nothing to install.</li>
+            <li>Winners are paid on their own. Your page does not handle money or keys.</li>
+            <li>The wallet's key lives in the frame, in the visitor's own browser. Your page cannot read it, and neither can we.</li>
+          </ul>
+        </section>
+
+        <section>
+          <h2>Call the API</h2>
+          <p>
+            The frame is a client of the same API you can call. Its address today is <code id="base">being read</code>. It changes
+            when our server moves, so read it from <a href="/node.json">/node.json</a>.
+          </p>
+          <table class="api">
+            <tbody>
+              <tr>
+                <th scope="row"><code>GET /api/markets</code></th>
+                <td>Every round: when it locks, when it ends, the pot and the result.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/price?asset=SOL</code></th>
+                <td>The price the rounds are judged on.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/play/start</code></th>
+                <td>What a wallet still needs before its first pick, as one transaction for it to sign.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/play/submit</code></th>
+                <td>That transaction, signed. The node sends only what it issued, byte for byte.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/market/:market/bet</code></th>
+                <td>A sealed pick: the seal and the wallet that pays. No side.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/jobs/:id</code></th>
+                <td>Follow a pick until Solana confirms it.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GET /api/market/:market/tickets</code></th>
+                <td>Every pick in a round, sides hidden.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>POST /api/tickets/:seal/autocollect</code></th>
+                <td>The time-locked note that lets the node pay the player after the round.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p><button id="try" class="btn" type="button">Ask it for the rounds, live</button></p>
+          <pre id="out" class="out" hidden></pre>
+        </section>
+
+        <section>
+          <h2>What the engine is never sent</h2>
+          <p>
+            The side, the salt and the player's Falcon key stay in the player's browser. The API is sent a 32-byte seal: the SHA-256 of
+            the market, the side, a random salt and the hash of the player's Falcon public key. The side opens only after the round
+            ends, when the player's time-locked note can be read.
+          </p>
+          <p>
+            A pick can also be paid through the Vineland privacy layer, which hides the wallet as well (<code>"mode": "max"</code>).
+            Solana checks that proof itself across 213 transactions, and a pick sealed that way took 12 minutes in our run, so it only
+            fits a market that stays open longer than that.
+          </p>
+        </section>
+
+        <section>
+          <h2>Not there yet</h2>
+          <ul>
+            <li>This is Solana's test network, with play money.</li>
+            <li>There are no API keys or usage plans yet.</li>
+            <li>Rounds are opened by our oracle. Opening your own market through the API is the next step.</li>
+          </ul>
+        </section>
+      </article>
+
+      <aside class="live" aria-label="A live round inside another page">
+        <div class="site">
+          <p class="site__bar"><i></i><i></i><i></i><span>your-site.example</span></p>
+          <p class="site__h">Your page</p>
+          <p class="site__p">Everything inside the frame below is the live market. The rest is yours.</p>
+          <iframe id="frame" title="A live sealed round" loading="lazy" allow="clipboard-write"></iframe>
+        </div>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/build.js"></script>
+  </body>
+</html>

@@ -1074,6 +1074,16 @@ a {
 .moment--paid {
   background: var(--coin);
 }
+.moment__share {
+  margin-top: 10px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+  font: 800 14px var(--font);
+  cursor: pointer;
+}
 .moment__x {
   position: absolute;
   top: 12px;
@@ -1294,6 +1304,74 @@ a {
   margin: 0;
 }
 
+/* ---- the engine: the way in for builders, and what was built ---------------------------- */
+.engine__go {
+  margin: 28px 0 0;
+}
+.go {
+  display: inline-flex;
+  align-items: center;
+  min-height: 56px;
+  padding: 0 28px;
+  border-radius: 18px;
+  background: var(--ink);
+  box-shadow: 0 5px 0 #000;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+  text-decoration: none;
+  transition:
+    transform 0.12s,
+    box-shadow 0.12s;
+}
+.go:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #000;
+}
+.built {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px 32px;
+  max-width: 1000px;
+  margin: 22px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.built li {
+  position: relative;
+  padding-left: 30px;
+  font-weight: 600;
+}
+.built li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.3em;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--up);
+  box-shadow: 0 0 0 2.5px var(--ink);
+}
+@media (max-width: 940px) {
+  .built {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- the round alone, in a frame on somebody else's page -------------------------------- */
+.embed .sheet {
+  margin-top: 14px;
+  padding-bottom: 20px;
+  border-radius: 28px 28px 0 0;
+}
+.embed__by {
+  max-width: 60ch;
+  margin: 22px 0 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
 /* ---- motion ----------------------------------------------------------------------------- */
 @keyframes roll {
   from {
@@ -1472,18 +1550,19 @@ a {
     left: auto;
     right: 12px;
     transform: none;
-    width: 86px;
-    height: 86px;
+    width: 94px;
+    height: 94px;
     box-shadow: none;
   }
   .dial--urgent {
     animation: none;
   }
   .dial__time {
-    font-size: 23px;
+    font-size: 24px;
   }
   .dial__label {
-    font-size: 11px;
+    margin-top: 1px;
+    font-size: 10.5px;
   }
   .slip__head {
     min-height: 0;

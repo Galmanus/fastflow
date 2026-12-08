@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { node, boot, probe, practiceReason } from "./node.js";
 import { useNow } from "./clock.js";
+import { isActive } from "./active.js";
 import { view, ASSETS, assetOf, isRound } from "./market.js";
 import { useWallet } from "./wallet.js";
 import { useBalance } from "./play.js";
@@ -22,6 +23,10 @@ const PRACTICE = {
 
 // The whole game, in the order it happens.
 const STEPS = ["Pick Up or Down", "Watch the round", "Right? You split the pot"];
+
+// ?embed=1: the round alone, for a frame inside somebody else's page.
+const EMBED = new URLSearchParams(location.search).get("embed") === "1";
+if (EMBED) document.documentElement.classList.add("embed");
 
 const span = (secs) => (secs % 60 === 0 ? (secs === 60 ? "one minute" : `${secs / 60} minutes`) : `${secs} seconds`);
 
@@ -77,7 +82,14 @@ export default function App() {
   const a = assets.includes(asset) ? asset : assets[0] || "SOL";
   const rounds = useMemo(() => view(markets, a, t), [markets, a, t]);
   const { playing, next, finishing, past } = rounds;
-  const length = span((playing || next)?.round_secs || 300);
+  const length = span((playing || next || past[0])?.round_secs || 300);
+  // Rounds open on demand. With none coming up, say whether one is on its way or the page went quiet.
+  const idle =
+    mode !== "live" || next
+      ? null
+      : isActive()
+        ? "Setting up the next round. This takes a few seconds."
+        : "Rounds pause when nobody is playing. Tap anywhere to start one.";
 
   // Where the player is in the game: picking, watching, or being paid.
   const mine = (m) => !!m && tickets.some((x) => x.market === m.market && x.state !== "sending");
@@ -92,14 +104,16 @@ export default function App() {
             <i className="coin" aria-hidden="true" />
             Sealed
           </a>
-          <ol className="how" aria-label="How to play">
-            {STEPS.map((s, i) => (
-              <li key={s} className={i + 1 === step ? "is-on" : i + 1 < step ? "is-done" : ""} aria-current={i + 1 === step ? "step" : undefined}>
-                <b>{i + 1}</b>
-                {s}
-              </li>
-            ))}
-          </ol>
+          {!EMBED && (
+            <ol className="how" aria-label="How to play">
+              {STEPS.map((s, i) => (
+                <li key={s} className={i + 1 === step ? "is-on" : i + 1 < step ? "is-done" : ""} aria-current={i + 1 === step ? "step" : undefined}>
+                  <b>{i + 1}</b>
+                  {s}
+                </li>
+              ))}
+            </ol>
+          )}
           <Purse wallet={wallet} balance={balance} live={mode === "live"} />
         </div>
       </nav>
@@ -121,34 +135,45 @@ export default function App() {
             </p>
           )}
           <div className="board">
-            <Stage asset={a} assets={assets} onAsset={setAsset} rounds={rounds} />
+            <Stage asset={a} assets={assets} onAsset={setAsset} rounds={rounds} idle={idle} />
             <Dial
               until={next ? next.lock_ts : playing ? playing.end_ts : null}
               total={(next || playing)?.round_secs}
               label={next ? "left to pick" : playing ? "to the finish" : "no round"}
               tense={tense}
             />
-            <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} />
+            <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} idle={idle} />
           </div>
-          <Strip past={past} t={t} />
+          {!EMBED && <Strip past={past} t={t} />}
         </div>
 
         <div className="sheet">
           <div className="wrap">
             <YourCalls markets={markets} />
-            <Sections asset={a} length={length} />
+            {EMBED ? (
+              <p className="embed__by">
+                A sealed market: every pick stays hidden until the round ends, and winners are paid on their own.{" "}
+                <a className="link" href={location.origin} target="_blank" rel="noreferrer">
+                  How Sealed works
+                </a>
+              </p>
+            ) : (
+              <Sections asset={a} length={length} />
+            )}
           </div>
         </div>
       </main>
 
-      <footer className="foot">
-        <div className="wrap">
-          <p>
-            Sealed runs on Solana's test network with play money. Prices come from CoinGecko. Results and payouts are signed with
-            FN-DSA-512 (Falcon) and checked by the Solana program.
-          </p>
-        </div>
-      </footer>
+      {!EMBED && (
+        <footer className="foot">
+          <div className="wrap">
+            <p>
+              Sealed runs on Solana's test network with play money. Prices come from CoinGecko. Results and payouts are signed with
+              FN-DSA-512 (Falcon) and checked by the Solana program. <a href="/build.html">Put a sealed market in your app</a>
+            </p>
+          </div>
+        </footer>
+      )}
 
       <Moments markets={markets} />
     </>

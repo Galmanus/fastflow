@@ -46,7 +46,7 @@ function useReadings(asset) {
 
 // The round being played, as a playing field: the start price is the line across the
 // middle, Up owns the top half and Down the bottom, and the ball is the price.
-export default function Stage({ asset, assets, onAsset, rounds }) {
+export default function Stage({ asset, assets, onAsset, rounds, idle }) {
   const { playing, finishing, next, past } = rounds;
   const t = useNow(200);
   const readings = useReadings(asset);
@@ -136,7 +136,7 @@ export default function Stage({ asset, assets, onAsset, rounds }) {
         : "This round is closed. Pick a side for the next one.";
 
   let note = null;
-  if (!r) note = next ? `The first round starts in ${clock(next.lock_ts - t)}.` : "No round is running right now.";
+  if (!r) note = next ? `The first round starts in ${clock(next.lock_ts - t)}.` : idle || "No round is running right now.";
   else if (!stamped && finishing) note = "Time. Reading the final price.";
   else if (!stamped && r.price_open == null) note = "The round has started. Reading the starting price.";
 

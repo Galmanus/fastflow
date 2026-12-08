@@ -67,7 +67,7 @@ function picked(list) {
 }
 
 // The next round: one question, two buttons. A tap is a sealed pick.
-export default function Slip({ asset, next, length, wallet, balance }) {
+export default function Slip({ asset, next, length, wallet, balance, idle }) {
   const tickets = useTickets();
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
@@ -142,7 +142,7 @@ export default function Slip({ asset, next, length, wallet, balance }) {
 
   const grant = consent?.start.grant || {};
   const rest = !next
-    ? WHY.none
+    ? idle || WHY.none
     : placed.length
       ? "Your round starts when the clock hits zero. Then watch it play."
       : fresh

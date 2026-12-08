@@ -1,0 +1,324 @@
+/* The builders' page. Same paper, ink and coin as the game; black page. */
+:root {
+  --paper: #ffffff;
+  --paper-2: #f5f1ff;
+  --ink: #1b1036;
+  --ink-2: #5d5478;
+  --line: #e6e0f5;
+  --up: #14f195;
+  --up-wash: #dcfcee;
+  --coin: #ffd23f;
+  --coin-edge: #d9a60f;
+  --font: "Gabarito Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  margin: 0;
+  background: #000;
+  color: var(--ink);
+  font: 500 17px/1.5 var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+a {
+  color: inherit;
+  text-underline-offset: 3px;
+}
+:focus-visible {
+  outline: 3px solid var(--coin);
+  outline-offset: 3px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 1320px;
+  min-height: 64px;
+  margin-inline: auto;
+  padding-inline: 24px;
+  color: #fff;
+}
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 27px;
+  font-weight: 900;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+}
+.coin {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--coin);
+  box-shadow:
+    0 3px 0 var(--coin-edge),
+    inset 0 0 0 6px var(--coin),
+    inset 0 0 0 9px var(--ink);
+}
+.tag {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 15px;
+  font-weight: 700;
+}
+.play {
+  margin-left: auto;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 438px;
+  gap: 24px;
+  align-items: start;
+  max-width: 1320px;
+  margin-inline: auto;
+  padding: 8px 24px 56px;
+}
+.doc {
+  padding: 40px 44px 30px;
+  border-radius: 36px;
+  background: var(--paper);
+}
+h1 {
+  max-width: 16ch;
+  margin: 0 0 16px;
+  font-size: clamp(36px, 4.6vw, 60px);
+  line-height: 1;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+}
+.lede {
+  max-width: 62ch;
+  margin: 0;
+  font-size: 19px;
+  color: var(--ink-2);
+}
+section {
+  margin-top: 44px;
+}
+h2 {
+  margin: 0 0 10px;
+  font-size: 28px;
+  line-height: 1.1;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+section p {
+  max-width: 68ch;
+  margin: 0 0 14px;
+}
+section ul {
+  max-width: 68ch;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+section li {
+  position: relative;
+  margin-top: 8px;
+  padding-left: 28px;
+  color: var(--ink-2);
+}
+section li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.42em;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--up);
+  box-shadow: 0 0 0 2.5px var(--ink);
+}
+code {
+  font: 600 0.86em/1.4 var(--mono);
+}
+p code,
+td code {
+  padding: 2px 7px;
+  border-radius: 7px;
+  background: var(--paper-2);
+  overflow-wrap: anywhere;
+}
+
+.code {
+  position: relative;
+  border-radius: 20px;
+  background: var(--ink);
+  color: #fff;
+}
+.code pre {
+  margin: 0;
+  padding: 22px 24px;
+  overflow-x: auto;
+  font-size: 15px;
+}
+.code button {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--coin);
+  color: var(--ink);
+  font: 800 14px var(--font);
+  cursor: pointer;
+}
+
+.api {
+  width: 100%;
+  margin: 18px 0;
+  border-collapse: collapse;
+}
+.api th,
+.api td {
+  padding: 12px 14px 12px 0;
+  border-bottom: 2px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+.api th {
+  width: 44%;
+  font-weight: 600;
+}
+.api th code {
+  font-size: 14px;
+}
+.api td {
+  color: var(--ink-2);
+}
+.btn {
+  min-height: 52px;
+  padding: 0 24px;
+  border: 0;
+  border-radius: 17px;
+  background: var(--ink);
+  box-shadow: 0 5px 0 #000;
+  color: #fff;
+  font: 800 17px var(--font);
+  cursor: pointer;
+  transition:
+    transform 0.12s,
+    box-shadow 0.12s;
+}
+.btn:active {
+  transform: translateY(4px);
+  box-shadow: 0 1px 0 #000;
+}
+.out {
+  max-height: 420px;
+  margin: 14px 0 0;
+  padding: 18px 20px;
+  overflow: auto;
+  border-radius: 18px;
+  background: var(--paper-2);
+  font: 500 13.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Somebody else's page, with the round in it. */
+.live {
+  position: sticky;
+  top: 16px;
+}
+.site {
+  padding: 0 14px 14px;
+  border-radius: 30px;
+  background: #ece9e2;
+}
+.site__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 14px 4px 12px;
+  font-size: 14px;
+  color: #6f6a60;
+}
+.site__bar i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #c9c4b8;
+}
+.site__bar span {
+  flex: 1;
+  margin-left: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: #fff;
+}
+.site__h {
+  margin: 6px 4px 2px;
+  font: 700 26px/1.1 Georgia, "Times New Roman", serif;
+  color: #26231d;
+}
+.site__p {
+  margin: 0 4px 14px;
+  font: 400 15px/1.45 Georgia, "Times New Roman", serif;
+  color: #6f6a60;
+}
+.site iframe {
+  display: block;
+  width: 100%;
+  height: 720px;
+  border: 0;
+  border-radius: 28px;
+  background: #000;
+}
+
+@media (max-width: 1020px) {
+  .main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .live {
+    position: static;
+    max-width: 438px;
+    margin-inline: auto;
+  }
+}
+@media (max-width: 560px) {
+  .top {
+    padding-inline: 14px;
+  }
+  .tag {
+    display: none;
+  }
+  .main {
+    padding: 4px 10px 40px;
+  }
+  .doc {
+    padding: 28px 20px 22px;
+    border-radius: 28px;
+  }
+  .api th,
+  .api td {
+    display: block;
+    width: auto;
+    padding-right: 0;
+  }
+  .api th {
+    padding-bottom: 2px;
+    border-bottom: 0;
+  }
+  .api td {
+    padding-top: 0;
+  }
+}

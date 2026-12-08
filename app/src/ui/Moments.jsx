@@ -66,6 +66,28 @@ function rain(n = 10) {
 }
 
 // The two moments a player came for: the result of their call, and the money arriving.
+// Tell somebody. The phone's own share sheet where there is one, the clipboard elsewhere.
+function Share({ x }) {
+  const [done, setDone] = useState(false);
+  const go = async () => {
+    const text = `I won ${x ? `${times(x)} my pick` : "a round"} on Sealed. Nobody could see my side until the round ended.`;
+    const url = location.origin;
+    try {
+      if (navigator.share) await navigator.share({ text, url });
+      else {
+        await navigator.clipboard.writeText(`${text} ${url}`);
+        setDone(true);
+        setTimeout(() => setDone(false), 2000);
+      }
+    } catch {}
+  };
+  return (
+    <button className="moment__share" onClick={go}>
+      {done ? "Copied. Paste it anywhere" : "Share this win"}
+    </button>
+  );
+}
+
 export default function Moments({ markets }) {
   const tickets = useTickets();
   const t = useNow(1000);
@@ -167,6 +189,7 @@ export default function Moments({ markets }) {
                   </a>
                 )}
               </p>
+              <Share x={c.x} />
             </div>
           );
         if (c.kind === "won")

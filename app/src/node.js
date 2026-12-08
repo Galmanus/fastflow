@@ -8,6 +8,7 @@
 // a simulated price, nothing on Solana.
 import { syncClock } from "./clock.js";
 import { b58encode, b58decode } from "./chain.js";
+import { isActive } from "./active.js";
 
 const params = new URLSearchParams(location.search);
 const FORCED = params.get("practice") === "1" || params.get("mock") === "1" || import.meta.env.VITE_MOCK === "1";
@@ -58,7 +59,8 @@ const real = {
     syncClock(h.now, performance.now() - t0);
     return h;
   },
-  markets: () => call("GET", "/api/markets"),
+  // `active=1` is what asks the engine to keep opening rounds: only while somebody is here.
+  markets: () => call("GET", `/api/markets${isActive() ? "?active=1" : ""}`),
   tickets: (market) => call("GET", `/api/market/${market}/tickets`),
   price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
   history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),
@@ -302,9 +304,9 @@ export function boot() {
     else {
       try {
         await nodeUrl();
-        await real.health();
+        const h = await real.health();
         const ms = await real.markets();
-        if (ms.some((m) => Number(m.round_secs) > 0)) {
+        if (h.rounds || ms.some((m) => Number(m.round_secs) > 0)) {
           impl = real;
           mode = "live";
           return mode;
