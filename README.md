@@ -1,5 +1,9 @@
 # Vineland
 
+> **On this branch: Sealed**, built for the Solana Foundation Perps and Prediction Markets hackathon (December 2026). Instant
+> up-or-down markets where nobody can read your side before the round ends, running on this layer. Start with
+> [SEALED.md](SEALED.md), or play it at https://vineland-sealed.vercel.app.
+
 ### The post-quantum privacy layer for stablecoin payments on Solana, for businesses and AI agents.
 
 **The payment is public. The payer isn't.**

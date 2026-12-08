@@ -72,10 +72,12 @@ wallet as well as the side.
 ## Why Solana
 
 - **A pick is one transaction** and the player holds no SOL. The relayer pays for it: 610,125 lamports, rent and fee together.
+  From the public site a pick took 2.6 s from the tap to "sealed" (6.1 s for a first pick, which also sets the wallet up),
+  measured with a browser on 8 Dec 2026.
 - **The program checks a Falcon signature itself.** A payout authorized with FN-DSA-512 costs 620,005 compute units, inside one
   transaction. The signature is 666 bytes and the public key 897.
 - **A market is cheap enough to open every few minutes.** One round costs the house 3,050,325 lamports in rent and fees (operator
-  1,810,075, relayer 1,240,250, measured on devnet).
+  1,810,075, relayer 1,240,250, measured on devnet). Rounds are opened only while someone is on the page.
 - **The whole STARK is checked on chain** when a pick is paid through the privacy layer: 213 transactions, 12 minutes in our run.
   That is why short rounds use Falcon alone.
 
@@ -85,12 +87,15 @@ wallet as well as the side.
 C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public_key))
 ```
 
-1. The oracle creates the market with its lock time `L` and end time `E`, and seeds one pick on each side.
+1. While someone is playing, the oracle keeps the next rounds open. Each is a market created with its lock time `L` and its end
+   time `E` two minutes later, seeded with one pick on each side. The next round locks a minute after the one before it ends,
+   so a player sees a result and still has time to pick again. With nobody on the page, no round is opened.
 2. A player's browser draws a salt, computes `C` and sends only `C` and the paying wallet. The program escrows the stake under `C`.
 3. The browser encrypts the payout instructions (side, salt, a Falcon signature over the destination) to the drand round at `E` and
    leaves them with the node. Nobody can open them before `E`.
 4. At `L` the market stops taking picks. The start price is the first price the source publishes at or after `L`; the finish price is
-   the first at or after `E`. Up wins if the finish is above the start; level counts as Down.
+   the first at or after `E`. Up wins if the finish is above the start; level counts as Down. Each of the two must be dated within
+   90 seconds of its moment. If the source gives no such price, nothing stands in for it and the round is called off.
 5. The oracle signs the outcome with its Falcon key. The program verifies that signature before it accepts the result.
 6. The collector opens the notes that are now readable, reveals the winning picks and claims each share to its owner. The program
    checks the player's Falcon signature over the destination, so a copied signature cannot redirect a payout.
@@ -113,6 +118,8 @@ The limits, plainly:
   ones included.
 - Only winners open their picks, so a pick that never opens was most likely a loser.
 - There is one price source (CoinGecko) and one oracle key. The node, the oracle and the collector run on one machine today.
+- The relayer pays for every pick. The node caps new wallets at 60 an hour and 5 per address; nothing caps picks from a wallet
+  that is already set up.
 - The play wallet's key lives in the browser's storage. Clearing the browser loses it.
 - Rent of ticket and market accounts is not reclaimed yet. No audit. Test network, play money.
 
@@ -137,8 +144,8 @@ cd programs/vineland-market && cargo test
 cd client && cargo build --bin vsm --bin vsm-node && cargo test --bin vsm --bin vsm-node
 
 # the stack against devnet (keys and state live in ~/.vineland/devnet/sealed)
-./target/debug/vsm-node --bind 127.0.0.1:8799
-./target/debug/vsm oracle --round 300 --reveal 75 --assets SOL --seed 1
+./target/debug/vsm-node --bind 127.0.0.1:8799 --setups-per-hour 60 --setups-per-client 5
+./target/debug/vsm oracle --round 120 --reveal 40 --assets SOL --seed 1 --on-demand 60 --warmup 60 --gap 60 --tick 8
 (cd ../bot && node autocollect.mjs)
 
 # the site
