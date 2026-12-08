@@ -1,5 +1,6 @@
 import { copycat, falconFacts, sealRun } from "../run.js";
 import { tx } from "../market.js";
+import { Tutorial } from "./Tutorial.jsx";
 
 const secs = (ms) => (ms / 1000).toFixed(1);
 
@@ -29,31 +30,12 @@ export default function Sections({ asset, length }) {
   return (
     <>
       <section className="sheet__part" id="how">
-        <h2>How a round works</h2>
-        <ol className="steps">
-          <li>
-            <h3>Take a side before it starts</h3>
-            <p>Take Up or Down on the next round. The book locks the moment the round starts, so being fast is worth nothing.</p>
-          </li>
-          <li>
-            <h3>Your position is sealed</h3>
-            <p>Solana records that you took a position, not which side. Your side is locked in time until the round ends.</p>
-          </li>
-          <li>
-            <h3>The round runs</h3>
-            <p>
-              It runs for {length}. Up wins if {asset} finishes above where it started. Level counts as Down.
-            </p>
-          </li>
-          <li>
-            <h3>The winners split the pool</h3>
-            <p>At the finish the winning positions open and share the pool. Your share lands in your wallet on its own.</p>
-          </li>
-        </ol>
+        <h2>How to play, and how you win</h2>
+        <Tutorial />
         <p className="fine">
-          A round under five minutes starts and finishes on Binance one-second candles: the price of the second it locks and of the
-          second it ends. A longer round uses the first prices CoinGecko publishes after each moment. Nobody knows either in advance. The house
-          seeds one position on each side of every round, so there is always a pool to win.
+          The round on screen runs for {length} on {asset}. A round under five minutes starts and finishes on Binance one-second candles:
+          the price of the second it locks and of the second it ends. A longer round uses the first prices CoinGecko publishes after each
+          moment. Nobody knows either in advance.
         </p>
       </section>
 

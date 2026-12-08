@@ -15,6 +15,7 @@ import Moments from "./ui/Moments.jsx";
 import YourCalls from "./ui/YourCalls.jsx";
 import Sections from "./ui/Sections.jsx";
 import { Mark } from "./ui/icons.jsx";
+import { Learn } from "./ui/Tutorial.jsx";
 
 const PRACTICE = {
   forced: "Practice mode. These rounds run on a simulated price and nothing here touches Solana.",
@@ -27,7 +28,14 @@ const STEPS = ["Take Up or Down", "The round runs", "Right? You split the pool"]
 
 // The market this browser was last on.
 const CHOICE = "sealed-market";
+// An invite link names its market: ?m=BTC-10.
+const invited = () => {
+  const m = /^([A-Z]{3,5})-(\d{1,5})$/.exec(new URLSearchParams(location.search).get("m") || "");
+  return m && ASSETS[m[1]] ? { asset: m[1], secs: Number(m[2]) } : null;
+};
 const remembered = () => {
+  const link = invited();
+  if (link) return link;
   try {
     return JSON.parse(localStorage.getItem(CHOICE)) || {};
   } catch {
@@ -184,6 +192,7 @@ export default function App() {
               ))}
             </ol>
           )}
+          {!EMBED && <Learn />}
           <Purse wallet={wallet} balance={balance} live={mode === "live"} />
         </div>
       </nav>

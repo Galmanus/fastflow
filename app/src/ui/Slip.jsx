@@ -5,9 +5,9 @@ import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
 import { asksWallet, finishSetup, placeCall, topUp, warmingUp } from "../play.js";
 import { sfx, wake, buzz } from "../sfx.js";
-import { share } from "../share.js";
 import { Up, Down, Arrow } from "./icons.jsx";
 import Book from "./Book.jsx";
+import Invite from "./Invite.jsx";
 
 // How many positions one tap opens.
 const SIZES = [1, 2, 5];
@@ -17,24 +17,6 @@ const WHY = {
   funds: "You are out of test dollars. Tap again in a moment.",
   none: "No round is open right now.",
 };
-/** One tap to bring someone into the round the player is waiting for: more positions, bigger pool. */
-function Invite({ asset }) {
-  const [said, setSaid] = useState(null);
-  // Inside another site's page, the link goes to that page.
-  const url = (document.documentElement.classList.contains("embed") && document.referrer) || location.origin;
-  const go = async () => {
-    const how = await share(`Up or down? I sealed my position on the next ${asset} round. Nobody can see a side until the round ends. Take yours before it locks.`, url);
-    if (how === "shared") return;
-    setSaid(how === "copied" ? "Link copied. Send it before the round starts" : `Send this link: ${url.replace(/^https?:\/\//, "")}`);
-    setTimeout(() => setSaid(null), how === "copied" ? 2500 : 8000);
-  };
-  return (
-    <button className="slip__invite" onClick={go}>
-      {said || "Invite a friend to this round"}
-    </button>
-  );
-}
-
 const explain = (e) =>
   WHY[e.code] ||
   (e.unknown
@@ -287,7 +269,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
       {next && !consent && <Book round={next} mine={mine} cost={cost} />}
 
       <div className="slip__stub" ref={stub}>
-        {next && placed.length > 0 && !consent ? <Invite asset={asset} /> : <span className="slip__hint">Sides open when the round ends.</span>}
+        {next && !consent ? <Invite asset={asset} secs={Number(next.round_secs)} /> : <span className="slip__hint">Sides open when the round ends.</span>}
         {next && (
           <span className="slip__pot">
             Pool <strong key={next.pot}>${money(next.pot)}</strong>
