@@ -3,7 +3,7 @@ import { node } from "../node.js";
 import { money, sideName, onChain, tx } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
-import { asksWallet, finishSetup, placeCall, topUp } from "../play.js";
+import { asksWallet, finishSetup, placeCall, topUp, warmingUp } from "../play.js";
 import { sfx, wake, buzz } from "../sfx.js";
 import { share } from "../share.js";
 import { Up, Down, Arrow } from "./icons.jsx";
@@ -109,7 +109,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   const cost = Number(next?.ticket_amount || 980300);
   const mine = next ? tickets.filter((x) => x.market === next.market) : [];
   const placed = mine.filter((x) => x.state !== "sending");
-  const fresh = !wallet && tickets.length === 0; // never played on this device
+  const fresh = tickets.length === 0 && (!wallet || wallet.kind === "play"); // never played on this device
   const latest = placed.reduce((a, b) => (!a || (b.created || 0) >= (a.created || 0) ? b : a), null);
 
   // Play dollars, and the permission to place picks from them. Returns false when it
@@ -141,6 +141,11 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
     const t0 = performance.now();
     try {
       const w = wallet || current() || (await playWallet());
+      if (warmingUp()) {
+        // The play dollars were already on their way when the tap came.
+        setNote({ kind: "info", text: "Getting your play dollars." });
+        await warmingUp();
+      }
       if (!(await ready(w, side, start, false))) return;
       for (let attempt = 0; ; attempt++) {
         const r = round.current;
@@ -174,7 +179,9 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
     : placed.length
       ? "Your round starts when the clock hits zero. Every pick that joins grows the pot."
       : fresh
-        ? "Tap one to play. It is free and needs no wallet."
+        ? balance?.exists && balance.balance >= cost
+          ? `Tap one to play. It is free: you have $${money(balance.balance)} in play dollars.`
+          : "Tap one to play. It is free and needs no wallet."
         : `A pick costs $${money(cost)} in play dollars. Winners split the pot.`;
 
   return (

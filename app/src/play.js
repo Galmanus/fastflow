@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { node, practice } from "./node.js";
 import { falcon } from "./falcon.js";
-import { signTransaction, signers, message } from "./wallet.js";
+import { signTransaction, signers, message, current, playWallet } from "./wallet.js";
 import { load, upsert, remove, deviceKey, keyOf } from "./tickets.js";
 import { armAutoCollect } from "./autocollect.js";
 import { assetOf, pubkeyHex } from "./market.js";
@@ -78,6 +78,25 @@ export async function finishSetup(start, owner) {
   const r = await node.playSubmit(b64.enc(tx));
   dispatchEvent(new Event("sealed-balance"));
   return r;
+}
+
+let warming = null;
+/** The setup started by warmUp(), while it runs. A tap waits for it instead of starting its own. */
+export const warmingUp = () => warming;
+
+/**
+ * For a visitor with no wallet yet: the play wallet and its free play dollars, before any
+ * tap. Quiet: when it fails, the first tap does the same work and says what went wrong.
+ */
+export function warmUp() {
+  if (warming || practice() || current()) return;
+  warming = (async () => {
+    const w = await playWallet();
+    const s = await node.playStart(w.address);
+    if (!s.ready && s.tx) await finishSetup(s, w.address);
+  })()
+    .catch(() => {})
+    .finally(() => (warming = null));
 }
 
 /** A top-up that needs no signature from the wallet, done quietly when play dollars run low. */

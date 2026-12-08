@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { node, boot, probe, practiceReason } from "./node.js";
 import { useNow, now } from "./clock.js";
-import { isActive } from "./active.js";
+import { isActive, somebody } from "./active.js";
 import { view, ASSETS, assetOf, isRound } from "./market.js";
 import { useWallet } from "./wallet.js";
-import { useBalance, settleSending } from "./play.js";
+import { useBalance, settleSending, warmUp } from "./play.js";
 import { useTickets } from "./tickets.js";
 import Stage from "./ui/Stage.jsx";
 import Slip from "./ui/Slip.jsx";
@@ -63,12 +63,23 @@ export default function App() {
     const iv = setInterval(poll, 3000);
     const hv = setInterval(() => node.health().catch(() => {}), 60000);
     document.addEventListener("visibilitychange", poll);
+    addEventListener("sealed-here", poll); // the first touch asks for a round at once
     return () => {
       alive = false;
       clearInterval(iv);
       clearInterval(hv);
       document.removeEventListener("visibilitychange", poll);
+      removeEventListener("sealed-here", poll);
     };
+  }, [mode]);
+
+  // A new visitor's play wallet and play dollars are made ready at the first touch, so the
+  // first pick takes a second or two instead of waiting on the setup.
+  useEffect(() => {
+    if (mode !== "live") return;
+    if (somebody()) return void warmUp();
+    addEventListener("sealed-here", warmUp, { once: true });
+    return () => removeEventListener("sealed-here", warmUp);
   }, [mode]);
 
   // Picks a closed tab or a dropped connection left half-sent: find out what became of them.
