@@ -210,6 +210,43 @@ deployment.
 | That you took a position | Public | Public: your wallet pays for it |
 | A position that expired | Public | Never opened |
 
+## Threat model
+
+What fastflow protects, from whom, and where it stops. Written on 8 Dec 2026 from the code and the review below; it is not an audit.
+
+**What is worth protecting**
+
+| Asset | Why it matters |
+|---|---|
+| The side of an open position | The whole product: a side read before the round ends can be copied or traded against |
+| The pool of a round | Every position's stake, held by the program until the correct side is paid |
+| The result of a round | Decides who is paid |
+| A payout's destination | Where the money goes once the side opens |
+| The trader's keys | The browser wallet's key and the Falcon key that signs payouts |
+
+**Who might attack, and what stops them**
+
+| Adversary | Goal | What stops it | Status |
+|---|---|---|---|
+| Copy bot or front-runner reading the chain | Learn a side and copy or fade it | Solana holds only `C = sha256(... side ... salt ...)`; the salt never leaves the browser before the round ends | Holds |
+| The operator, reading its own node | Learn sides before the end | The payout note is time-locked to the drand round at `E`; the node stores ciphertext it cannot open | Holds, if drand is not colluding |
+| Last-second trader | Trade once the outcome is visible | The book locks at `L`, before the start price is read; `bet_direct` checks the lock on chain | Holds on the site's path; `seal_ticket` lacks the check (see below) |
+| Forged or replayed result | Settle a round the wrong way | The program verifies the oracle's Falcon signature over market and outcome; the market address binds authority and id | Holds, with one oracle key |
+| Redirected payout | Claim a winner's share to another account | The program verifies the trader's Falcon signature over market, commitment and destination | Holds |
+| Double claim, overdrawn pool | Take more than a share | Claims mark the ticket; shares are bounded by the pot | Holds |
+| Caller spending another wallet's test dollars | Open orders paid by someone else | The order route takes the paying wallet by address | **Open**: orders must be signed by the paying wallet before real money |
+| Caller replacing a payout note | Make a winner miss the reveal window | The note is written once per ticket only while it waits | **Open**: needs a per-ticket secret |
+| Request flood | Drain the relayer's SOL or delay the oracle | Wallet setups are rate-limited per address and per hour | **Partly open**: no cap per route |
+| Phishing link naming another node | Make the page sign through a hostile server | The public site ignores a node address in the link | Fixed 8 Dec 2026 |
+
+**Trust it still rests on**
+
+- One oracle key and one price source per round length (Binance one-second candles under five minutes, CoinGecko above).
+- The drand network for the time lock.
+- One machine running the node, the oracle and the collector.
+- After a round ends the collector can read the side of every position that asked to be paid on its own, expired ones included.
+- A payout lands in the account that paid for the position, so payouts are not private.
+
 ## Security
 
 A code review on 8 Dec 2026, not an audit. It produced two lists.
