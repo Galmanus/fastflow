@@ -33,6 +33,7 @@ PORT="${PORT:-8799}"
 RPC_PORT="${RPC_PORT:-8898}"
 CLOUDFLARED="${CLOUDFLARED:-$HOME/.vineland/bin/cloudflared}"
 ASSETS="${ASSETS:-SOL,BTC,ETH}"
+ROUNDS="${ROUNDS:-10,60,300,3600}"
 BIN="${BIN:-$STATE/bin}"
 VERCEL="${VERCEL:-pnpm dlx vercel@68.7.0}"
 NAMES="rpc-proxy node oracle autocollect tunnel republish"
@@ -111,7 +112,7 @@ case "${1:-status}" in
     sleep 1
     export VINELAND_RPC="http://127.0.0.1:$RPC_PORT" VINELAND_CLUSTER_STAMP=1
     keep node "$ROOT/client" "$BIN/vsm-node" --bind "127.0.0.1:$PORT" --setups-per-hour 60 --setups-per-client 12
-    keep oracle "$ROOT/client" "$BIN/vsm" oracle --round 120 --reveal 40 --assets "$ASSETS" --seed 1 --on-demand 60 --warmup 60 --gap 60 --tick 8
+    keep oracle "$ROOT/client" "$BIN/vsm" oracle --rounds "$ROUNDS" --reveal 40 --assets "$ASSETS" --seed 1 --on-demand 60 --tick 8
     keep autocollect "$ROOT/bot" node autocollect.mjs
     keep tunnel "$ROOT" "$CLOUDFLARED" tunnel --no-autoupdate --url "http://127.0.0.1:$PORT"
     if [ "${REPUBLISH:-1}" = 1 ]; then keep republish "$ROOT" "$0" watch; fi

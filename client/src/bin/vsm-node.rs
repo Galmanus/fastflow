@@ -10,11 +10,16 @@
 //!            `cf-connecting-ip` header, when there is one). Past either: 429, code "busy".
 //!
 //!   GET  /api/health                      {ok, now, program, queue, unspent_notes, rounds}   now: this node's clock
-//!        rounds: {round_secs, on_demand, demand_age, tick_age} from the oracle's rounds.json. demand_age:
-//!        seconds since a player's page last asked for the markets (null: never); tick_age: seconds
-//!        since the oracle last ticked (null: no oracle has run here)
-//!   GET  /api/markets[?active=1]          the markets still running and the 12 last finished per asset (cached 2 s)
-//!        active=1 (a player's page, never a monitor): counted as demand for `vsm oracle --on-demand`
+//!        rounds: {tiers, assets, default_secs, round_secs, on_demand, demand_age, tick_age} from the oracle's
+//!        rounds.json. tiers: the round lengths offered, in seconds; default_secs (and round_secs): the one a
+//!        page gets when it names none. demand_age: seconds since a player's page last asked for the markets
+//!        (null: never); tick_age: seconds since the oracle last ticked (null: no oracle has run here)
+//!   GET  /api/markets[?active=1[&asset=A][&secs=N]]   the markets still running and the 12 last finished of each
+//!        (asset, round_secs) pair (cached 2 s). Each says its `round_secs` and, when it settles on Binance's
+//!        1-second candles and not on CoinGecko, `source`: "binance-1s".
+//!        active=1 (a player's page, never a monitor): counted as demand for `vsm oracle --on-demand`, for the
+//!        pair (asset, secs) alone: SOL and the default length where it names none (demand.json). A length
+//!        that is not offered, or an unknown asset: 400.
 //!   GET  /api/market/:pk                  one market, public view
 //!   GET  /api/market/:pk/tickets          its tickets, newest first; `house` marks the house's seeds (cached 4 s)
 //!   POST /api/market/:pk/bet              {commitment, mode, owner} -> {job, position}
@@ -135,6 +140,11 @@ struct Node {
     demand_saved: AtomicI64,
     /// The file `vsm oracle --on-demand` reads; None: kept in memory only.
     demand_file: Option<PathBuf>,
+    /// Per pair ("BTC:10"): when a page last asked for its rounds, and when that was
+    /// last written to `pairs_file`.
+    pairs: Mutex<HashMap<String, (i64, i64)>>,
+    /// demand.json, the pairs `vsm oracle --on-demand` opens rounds for; None: memory only.
+    pairs_file: Option<PathBuf>,
     /// The new-wallet setups the relayer paid for in the last hour: (when, client address).
     setups: Mutex<Vec<(i64, Option<String>)>>,
     setups_per_hour: usize,
@@ -249,11 +259,74 @@ fn stamp_demand(node: &Node, t: i64) -> bool {
     }
 }
 
+/// A player's page asked for the rounds of one pair at `t`: remembered, and demand.json
+/// ({"BTC:10": unix, ..}: the oracle opens a pair's rounds only while its stamp is fresh)
+/// rewritten when this pair's stamp on file is DEMAND_WRITE_SECS old. A pair nobody
+/// asked for in an hour is dropped. True when the file was written.
+fn stamp_pair(node: &Node, asset: &str, secs: i64, t: i64) -> bool {
+    let mut pairs = node.pairs.lock().unwrap();
+    let pair = pairs.entry(format!("{asset}:{secs}")).or_insert((0, 0));
+    pair.0 = pair.0.max(t);
+    if t - pair.1 < DEMAND_WRITE_SECS {
+        return false;
+    }
+    pair.1 = t;
+    let Some(path) = &node.pairs_file else { return false };
+    pairs.retain(|_, (seen, _)| t - *seen < 3600);
+    let on_file: HashMap<&str, i64> = pairs.iter().map(|(pair, (seen, _))| (pair.as_str(), *seen)).collect();
+    let tmp = path.with_extension("json.tmp");
+    match std::fs::write(&tmp, serde_json::to_vec(&on_file).unwrap()).and_then(|_| std::fs::rename(&tmp, path)) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("vsm-node: {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// The oracle's own status file (None: no oracle has run here).
+fn rounds_status() -> Option<Value> {
+    std::fs::read(state_dir().join("rounds.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// The round lengths the engine offers and the one a page gets when it names none, as
+/// its status file says. An oracle from before the tiers says one length; with no
+/// oracle yet, the lengths the stack is started with.
+fn engine_tiers(status: Option<&Value>) -> (Vec<i64>, i64) {
+    let round = status.and_then(|s| s["round_secs"].as_i64());
+    let tiers: Vec<i64> = status
+        .and_then(|s| s["tiers"].as_array())
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .filter(|v: &Vec<i64>| !v.is_empty())
+        .or(round.map(|r| vec![r]))
+        .unwrap_or_else(|| vec![10, 60, 300, 3600]);
+    (tiers, status.and_then(|s| s["default_secs"].as_i64()).or(round).unwrap_or(60))
+}
+
+/// The pair a page's `?active=1[&asset=A][&secs=N]` asks rounds for: SOL and the default
+/// length where it names none. Err: the 400 to send, and nothing is stamped.
+fn demand_pair(asset: Option<String>, secs: Option<String>, tiers: &[i64], default_secs: i64) -> Result<(String, i64), Reply> {
+    let asset = asset_param(asset)?;
+    match secs {
+        None => Ok((asset, default_secs)),
+        Some(n) => match n.parse::<i64>().ok().filter(|n| tiers.contains(n)) {
+            Some(n) => Ok((asset, n)),
+            None => Err((400, json!({"error": format!("secs must be one of {tiers:?}")}))),
+        },
+    }
+}
+
 /// What /api/health says about the rounds engine. `status` is the oracle's rounds.json
 /// (None: no oracle has run here), `demand` when a player's page last asked (0: never).
+/// `tiers`: the round lengths offered; `default_secs`: the one a page gets when it
+/// names none (`round_secs` says the same); `assets`: what rounds are made on.
 fn rounds_view(status: Option<&Value>, demand: i64, t: i64) -> Value {
     let age = |at: i64| (at > 0).then(|| (t - at).max(0));
+    let offered = status.map(|s| engine_tiers(Some(s)));
     json!({
+        "tiers": offered.as_ref().map(|(tiers, _)| tiers.clone()),
+        "assets": status.map(|s| if s["assets"].is_array() { s["assets"].clone() } else { json!(ASSETS) }),
+        "default_secs": offered.as_ref().map(|(_, default_secs)| *default_secs),
         "round_secs": status.map(|s| s["round_secs"].clone()),
         "on_demand": status.is_some_and(|s| s["on_demand"] == true),
         "demand_age": age(demand),
@@ -938,7 +1011,7 @@ fn health(node: &Node) -> Reply {
     let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
     // The rounds engine, as the oracle's own status file tells it: the page can tell
     // "waking up" (on demand, a fresh demand, a recent tick) from "engine off".
-    let status: Option<Value> = std::fs::read(state_dir().join("rounds.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let status = rounds_status();
     let rounds = rounds_view(status.as_ref(), node.demand.load(Ordering::Relaxed), clock as i64);
     (
         200,
@@ -1038,10 +1111,21 @@ fn handle(node: Arc<Node>, mut req: Request) {
         (Method::Get, ["health"]) => health(&node),
         (Method::Get, ["markets"]) => {
             // a player's page says so; the collector, monitors and the docs page do not
+            // and it says which pair it is showing: only that pair gets rounds
             if q("active").as_deref() == Some("1") {
-                stamp_demand(&node, now());
+                let (tiers, default_secs) = engine_tiers(rounds_status().as_ref());
+                match demand_pair(q("asset"), q("secs"), &tiers, default_secs) {
+                    Ok((asset, secs)) => {
+                        let t = now();
+                        stamp_demand(&node, t);
+                        stamp_pair(&node, &asset, secs, t);
+                        markets(&node)
+                    }
+                    Err(refusal) => refusal,
+                }
+            } else {
+                markets(&node)
             }
-            markets(&node)
         }
         (Method::Get, ["price"]) => price(&node, q("asset")),
         (Method::Get, ["price", "history"]) => price_history(&node, q("asset"), q("from"), q("to")),
@@ -1080,6 +1164,8 @@ fn main() {
     let demand_file = state_dir().join("demand");
     // a restart does not forget that someone was playing
     let demand = std::fs::read_to_string(&demand_file).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
+    let pairs_file = state_dir().join("demand.json");
+    let pairs: HashMap<String, i64> = std::fs::read(&pairs_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let node = Arc::new(Node {
         vsm: me.with_file_name("vsm"),
         dist: arg("--dist").map(PathBuf::from),
@@ -1089,6 +1175,8 @@ fn main() {
         demand: AtomicI64::new(demand),
         demand_saved: AtomicI64::new(demand),
         demand_file: Some(demand_file),
+        pairs: Mutex::new(pairs.into_iter().map(|(pair, seen)| (pair, (seen, seen))).collect()),
+        pairs_file: Some(pairs_file),
         setups_per_hour: count("--setups-per-hour", 60),
         setups_per_client: count("--setups-per-client", 5),
         ..Default::default()
@@ -1281,15 +1369,15 @@ mod tests {
     #[test]
     fn health_tells_waking_up_from_engine_off() {
         // no oracle has ever run here
-        assert_eq!(rounds_view(None, 0, 5000), json!({"round_secs": null, "on_demand": false, "demand_age": null, "tick_age": null}));
+        assert_eq!(rounds_view(None, 0, 5000), json!({"tiers": null, "assets": null, "default_secs": null, "round_secs": null, "on_demand": false, "demand_age": null, "tick_age": null}));
         // on demand, a player seen 10 s ago, the loop ticked 6 s ago: waking up
         let status = json!({"round_secs": 300, "on_demand": true, "demand_secs": 120, "warmup_secs": 75, "tick_secs": 8, "ts": 4994});
-        assert_eq!(rounds_view(Some(&status), 4990, 5000), json!({"round_secs": 300, "on_demand": true, "demand_age": 10, "tick_age": 6}));
+        assert_eq!(rounds_view(Some(&status), 4990, 5000), json!({"tiers": [300], "assets": ["SOL", "BTC", "ETH"], "default_secs": 300, "round_secs": 300, "on_demand": true, "demand_age": 10, "tick_age": 6}));
         // the same file an hour later: the loop is not running
         assert_eq!(rounds_view(Some(&status), 4990, 8600)["tick_age"], json!(3606));
         // the fixed grid, nobody asked yet
         let grid = json!({"round_secs": 300, "on_demand": false, "ts": 4999});
-        assert_eq!(rounds_view(Some(&grid), 0, 5000), json!({"round_secs": 300, "on_demand": false, "demand_age": null, "tick_age": 1}));
+        assert_eq!(rounds_view(Some(&grid), 0, 5000), json!({"tiers": [300], "assets": ["SOL", "BTC", "ETH"], "default_secs": 300, "round_secs": 300, "on_demand": false, "demand_age": null, "tick_age": 1}));
         // a stamp a second ahead of this clock is not a negative age
         assert_eq!(rounds_view(Some(&grid), 5001, 5000)["demand_age"], json!(0));
     }
@@ -1465,5 +1553,65 @@ mod tests {
         // the same through the helper every other route uses
         assert_eq!(vsm(&n, &["status"]), Err("This round just locked".to_string()));
         let _ = std::fs::remove_file(&script);
+    }
+
+    #[test]
+    fn health_names_the_round_lengths_the_assets_and_the_default() {
+        let status = json!({
+            "round_secs": 60, "tiers": [10, 60, 300, 3600], "assets": ["SOL", "BTC", "ETH"], "default_secs": 60,
+            "on_demand": true, "demand_secs": 60, "warmup_secs": 40, "tick_secs": 8, "ts": 4994,
+        });
+        assert_eq!(
+            rounds_view(Some(&status), 4990, 5000),
+            json!({"tiers": [10, 60, 300, 3600], "assets": ["SOL", "BTC", "ETH"], "default_secs": 60, "round_secs": 60, "on_demand": true, "demand_age": 10, "tick_age": 6})
+        );
+        assert_eq!(engine_tiers(Some(&status)), (vec![10, 60, 300, 3600], 60));
+        // an oracle from before the tiers offers its one length; no oracle yet: what the stack starts
+        assert_eq!(engine_tiers(Some(&json!({"round_secs": 120, "on_demand": true, "ts": 4994}))), (vec![120], 120));
+        assert_eq!(engine_tiers(None), (vec![10, 60, 300, 3600], 60));
+    }
+
+    #[test]
+    fn a_page_asks_rounds_for_the_pair_it_shows() {
+        let tiers = [10, 60, 300, 3600];
+        let ask = |asset: Option<&str>, secs: Option<&str>| demand_pair(asset.map(String::from), secs.map(String::from), &tiers, 60);
+        assert_eq!(ask(Some("BTC"), Some("10")), Ok(("BTC".to_string(), 10)));
+        assert_eq!(ask(Some("eth"), Some("3600")), Ok(("ETH".to_string(), 3600)));
+        // a page from before the pairs names neither: SOL at the default length
+        assert_eq!(ask(None, None), Ok(("SOL".to_string(), 60)));
+        assert_eq!(ask(Some("BTC"), None), Ok(("BTC".to_string(), 60)));
+        assert_eq!(ask(None, Some("300")), Ok(("SOL".to_string(), 300)));
+        // a length that is not offered, an asset there is no round on: said, and nothing is stamped
+        assert_eq!(ask(Some("BTC"), Some("7")).unwrap_err().0, 400);
+        assert_eq!(ask(Some("BTC"), Some("ten")).unwrap_err().0, 400);
+        assert_eq!(ask(Some("DOGE"), Some("10")).unwrap_err().0, 400);
+    }
+
+    #[test]
+    fn each_pair_has_its_own_stamp_on_file() {
+        let path = std::env::temp_dir().join(format!("vsm-node-pairs-{:016x}.json", rand_u64()));
+        let n = Node { pairs_file: Some(path.clone()), ..Default::default() };
+        let on_file = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(stamp_pair(&n, "BTC", 10, 1000));
+        assert_eq!(on_file(), json!({"BTC:10": 1000}));
+        // another pair a second later is written at once, with what is known of the first
+        assert!(stamp_pair(&n, "SOL", 60, 1001));
+        assert_eq!(on_file(), json!({"BTC:10": 1000, "SOL:60": 1001}));
+        // the same pair within three seconds: remembered, not written
+        assert!(!stamp_pair(&n, "BTC", 10, 1002));
+        assert_eq!(on_file(), json!({"BTC:10": 1000, "SOL:60": 1001}));
+        assert!(stamp_pair(&n, "BTC", 10, 1003));
+        assert_eq!(on_file(), json!({"BTC:10": 1003, "SOL:60": 1001}));
+        // a request slower to get here does not turn a stamp back
+        assert!(!stamp_pair(&n, "BTC", 10, 1001));
+        assert_eq!(n.pairs.lock().unwrap()["BTC:10"].0, 1003);
+        // a pair nobody asked for in an hour leaves the file
+        assert!(stamp_pair(&n, "BTC", 10, 1001 + 3600));
+        assert_eq!(on_file(), json!({"BTC:10": 4601}));
+        std::fs::remove_file(&path).unwrap();
+        // no file to write: kept in memory all the same
+        let n = node();
+        assert!(!stamp_pair(&n, "ETH", 300, 1000));
+        assert_eq!(n.pairs.lock().unwrap()["ETH:300"].0, 1000);
     }
 }
