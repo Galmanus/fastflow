@@ -1,7 +1,6 @@
 // The landing page: what fastflow is, with the live market running in it.
 import "@fontsource-variable/gabarito";
 import "./home.css";
-import { flow } from "./flow.js";
 
 const frame = document.getElementById("frame");
 frame.src = `${location.origin}/app?embed=1&m=BTC-10`;
@@ -16,9 +15,6 @@ const here = () => {
 };
 for (const ev of ["pointerdown", "pointermove", "keydown", "touchstart", "wheel", "scroll"]) addEventListener(ev, here, { passive: true, capture: true });
 frame.addEventListener("load", () => told && ((told = 0), here()));
-
-// The scene behind the words: sealed orders on a floor, turning over at the settle line.
-flow(document.getElementById("flow"), document.querySelector(".hero"), document.querySelector(".hero__zero"));
 
 // The market lies back at the top of the page and stands up as it is scrolled into reach.
 const lie = () => {
