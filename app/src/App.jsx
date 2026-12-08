@@ -247,7 +247,8 @@ export default function App() {
         <footer className="foot">
           <div className="wrap">
             <p>
-              Sealed runs on Solana's test network with test money. Prices come from CoinGecko. Results and payouts are signed with
+              Sealed runs on Solana's test network with test money. Prices come from Binance one-second candles for rounds under five minutes and from
+              CoinGecko for longer ones. Results and payouts are signed with
               FN-DSA-512 (Falcon) and checked by the Solana program. <a href="/build.html">Put a sealed market in your app</a>
             </p>
           </div>

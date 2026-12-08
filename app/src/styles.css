@@ -915,6 +915,45 @@ a.book__seal:hover {
 .pick--tier button {
   padding: 5px 11px;
 }
+/* The slip is as tall as the board. Whatever the window's height, nothing in it may run
+   into its neighbour: the buttons give way first, then the book scrolls inside itself. */
+.slip__head,
+.ticket,
+.slip__note,
+.slip__stub {
+  flex: none;
+}
+.book {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-height: 24px;
+  overflow: hidden;
+}
+.book__head,
+.book__more {
+  flex: none;
+}
+.book ol {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+@media (min-width: 941px) and (max-height: 780px) {
+  .slip__head {
+    min-height: 78px;
+  }
+  .slip .slip__q {
+    font-size: 24px;
+  }
+  .slip__btns {
+    min-height: 104px;
+  }
+  .slip__stub {
+    min-height: 50px;
+    padding: 9px 22px 11px;
+  }
+}
 .slip__note {
   min-height: 22px;
   margin: 10px 0 0;

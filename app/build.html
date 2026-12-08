@@ -51,6 +51,10 @@
                 <td>Every round: when it locks, when it ends, the pool and the result.</td>
               </tr>
               <tr>
+                <th scope="row"><code>GET /api/markets?active=1&amp;asset=BTC&amp;secs=10</code></th>
+                <td>The same list, and it asks for a market: BTC, SOL or ETH by 10, 60, 300 or 3600 seconds. The engine opens that market's rounds while it keeps being asked.</td>
+              </tr>
+              <tr>
                 <th scope="row"><code>GET /api/price?asset=SOL</code></th>
                 <td>The price the rounds are judged on.</td>
               </tr>

@@ -1,55 +1,68 @@
 # Sealed
 
-**Instant up-or-down markets where nobody can read your side before the round ends.**
+**A prediction exchange where nobody can read your side before the round ends.** Up-or-down markets on SOL, BTC and ETH that last
+10 seconds, 1 minute, 5 minutes or 1 hour. Every position is sealed on Solana until its round is over, and winners are paid on
+their own.
 
 Built for the Solana Foundation Perps and Prediction Markets hackathon, on top of the Vineland privacy layer.
 
-- Play it: https://vineland-sealed.vercel.app (Solana devnet, play money, no wallet needed)
+- Trade it: https://vineland-sealed.vercel.app (Solana devnet, test dollars, no wallet needed)
 - Put it in your own page: https://vineland-sealed.vercel.app/build.html
 - Program on devnet: [`BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N`](https://explorer.solana.com/address/BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N?cluster=devnet)
 
 ## The problem
 
-In a short market on a public chain every bet is a signal the moment it lands. A copy bot mirrors a good player seconds later, and
-whoever bets last reads the pool first.
+In a short market on a public chain every trade is a signal the moment it lands. A copy bot mirrors a good trader seconds later, and
+whoever trades last reads the pool first.
 
-We measured it. On devnet, 7 Dec 2026, we pointed a copy bot at a large player in an open market. It read the player's side from the
+We measured it. On devnet, 7 Dec 2026, we pointed a copy bot at a large trader in an open market. It read the trader's side from the
 transaction 3.9 s after it landed and copied it 3.1 s later
-([the bet](https://explorer.solana.com/tx/4UGPefE41oqQvbHtRpdoYv5wf2REent2CZsaEo9Gc1xPTXcdp3on9oHczUFUYyvHjmKjjpzzjKrz8RZjko2zkkEf?cluster=devnet),
+([the trade](https://explorer.solana.com/tx/4UGPefE41oqQvbHtRpdoYv5wf2REent2CZsaEo9Gc1xPTXcdp3on9oHczUFUYyvHjmKjjpzzjKrz8RZjko2zkkEf?cluster=devnet),
 [the copy](https://explorer.solana.com/tx/F6raa2UFpK757qGZW7n41PfJdPwex1iH8JbuspxBkEKQRRUTnnWpnM658jmPBu7hAqMDZdR7W9BiAWVFsJmWo1i?cluster=devnet)).
 Pointed at a sealed market, the same bot found 0 signals of a side and did not trade. One run, not a statistic: the record is in
 `docs/copycat-live-2026-12-07.json`.
 
-Who it is for: people who play short markets and are tired of being the signal, and the communities, wallets and trading apps that
+Who it is for: people who trade short markets and are tired of being the signal, and the communities, wallets and trading apps that
 want to offer a pool their own users can trust.
 
 ## What Sealed does
 
-1. **Picks close before the round starts.** There is no last second, so speed is worth nothing.
-2. **Every pick is sealed.** Solana records a 32-byte commitment and the payment, never the side. The side is locked in time with the
-   drand network until the round ends. The operator cannot read it early either.
-3. **Winners split the pot and are paid on their own.** The player leaves a time-locked note. After the round a collector opens it,
-   reveals the winning pick and claims straight to the player's wallet. There is no claim button, and a losing pick is never opened.
+1. **The book locks before the round starts.** There is no last second, so speed is worth nothing.
+2. **Every position is sealed.** Solana records a 32-byte commitment and the payment, never the side. The side is locked in time
+   with the drand network until the round ends. The operator cannot read it early either.
+3. **Winners split the pool and are paid on their own.** The trader leaves a time-locked note. After the round a collector opens it,
+   reveals the winning position and claims straight to the trader's wallet. There is no claim button, and a losing position is never
+   opened.
 
-One tap is enough to play: the page makes a wallet in the browser and the relayer pays the fees, so a newcomer needs no SOL, no
-extension and no sign-up. Solflare and Phantom work too.
+The page is a small trading screen built around that:
 
-## One real round, played from the public site
+- **A market selector**: SOL, BTC or ETH, by 10 s, 1 min, 5 min or 1 h. A market is opened on Solana when someone asks for it and
+  stops being opened when nobody is watching.
+- **An order ticket**: one tap opens one, two or five positions, and says what being right pays back as the book stands. The pool is
+  split evenly between the winners and nobody can count them in advance, so the ticket shows the honest range, not a price.
+- **A sealed book**: every position of the next round as Solana holds it, a seal and what it cost, each one a link to its
+  transaction. A side shows only on your own lines, read from your own device.
 
-Devnet, 8 Dec 2026 (UTC), market [`8h82Zms1…`](https://explorer.solana.com/address/8h82Zms1X1xZefL6C6AVHWr7PTqpPbchYfFsd7GjAgAf?cluster=devnet),
-"Will SOL/USD be higher at 02:35 UTC than at 02:30 UTC". Two browsers with fresh play wallets picked opposite sides.
+One tap is enough to start: the page makes a wallet in the browser and the relayer pays the fees, so a newcomer needs no SOL, no
+extension and no sign-up.
+
+## One real round, traded from two browsers
+
+Devnet, 8 Dec 2026, market [`5Y2gzcj7…`](https://explorer.solana.com/address/5Y2gzcj7W7fnnu5ZE5pTf5xpm6gY1KY65xnw8RSP4uCG?cluster=devnet),
+"Will BTC/USD be higher at 14:24:10 UTC than at 14:24:00 UTC on Dec 8, 2026?": a 10-second round. Two browsers with fresh wallets
+took opposite sides.
 
 | Step | What happened | Transaction |
 |---|---|---|
-| House seeds | One pick on each side, sealed | [`671FsNUL…`](https://explorer.solana.com/tx/671FsNULEZZmrfZUNkC4yH9pFhEyo4Pgt9yS3fQtAkmpRS1mPH4vyA3WzwJNwug3tRyC5mDVEVzRypfKTCH1jtss?cluster=devnet) |
-| Player picks Up | One transaction, side not on chain | [`4jaczdQ4…`](https://explorer.solana.com/tx/4jaczdQ4Loxa4rEf1LeAJ7pfQLhHFx9wFDxzoxFVH7t3AJPMwcPMW8pECGAQcPCdnbZJKSb83Xo1yJWzZbfTDWhg?cluster=devnet) |
-| Player picks Down | One transaction, side not on chain | [`A6r1W7b6…`](https://explorer.solana.com/tx/A6r1W7b64aGjXkcJhTMufFrzta8JbuLQLVPA4U7LmtFR8uzcsiwNMU4eEAfcW88782hNWm3kamXG5YV1metQLGB?cluster=devnet) |
-| Start | First price at or after the lock: $59.5114, published 13 s after it | read by the oracle |
-| Result | Finish $59.6403, published 18 s after the end. Up, signed with Falcon and checked by the program | [`3R4Jy6Lr…`](https://explorer.solana.com/tx/3R4Jy6LrRtNo2zc7MHkgmKVxUQJ7KMtVeBT752MRSaCTxT6nk2vDsdGNHEF4oQetRRCWNx3JmWRPBrNHEYeg1ToV?cluster=devnet) |
-| Reveal | The collector opens the winner's note 5 s after the result | [`78C4cfEw…`](https://explorer.solana.com/tx/78C4cfEw2rD9EF2UEPv7qqYS5fqsuhNJXfs6N9y1UBBzFEcknwuhhhWPXGX4ndAqVMXqKamrxHRiLcUtEcRk2EU?cluster=devnet) |
-| Payout | $1.96 to the winner's wallet, 2.00x the pick, with nobody clicking anything | [`3QWh7imk…`](https://explorer.solana.com/tx/3QWh7imk9SJV1rtvEShU5U6BPrQZbLWATPV3iSiysuRDTnj1NXqXJjkf9gqcmmCrXbUa9QKfkuTLVN5zs1UdR2Tf?cluster=devnet) |
+| House seeds | One position on each side, sealed | [`5jQsXV8h…`](https://explorer.solana.com/tx/5jQsXV8hHMm4n3M5YmEtE5j7MbqLEVnr6Q1qbpmvvWA8r7qMs4YWoBMdxKQHaAFvehkwqjFCL7yXtHC85ZNwkL69?cluster=devnet) |
+| A trader takes Up | One transaction, side not on chain | [`5VbdgepD…`](https://explorer.solana.com/tx/5VbdgepdB8QU59nf7ixBKcPdqPDT4ufVGR4Hr5xZkfWGC1CsCSATAPuzXiSGJEogUTZ6dP3ZuiaXLiAtx6cK6q4C?cluster=devnet) |
+| A trader takes Down | One transaction, side not on chain | [`NkdfoPS4…`](https://explorer.solana.com/tx/NkdfoPS4gZ2Te5PG1u2DvEy2JAfE3PiR7pFgTK6i3E2Me1UEvNTbiEsvCatgAMb3EuML8vaoU1Y4iBj4GkDVUEC?cluster=devnet) |
+| Start | $47,500.01: the close of the one-second candle that opened at the lock second, read 2 s after it | read by the oracle |
+| Result | Finish $47,518.53, read 1 s after the end. Up, signed with Falcon and checked by the program | [`4AoQfwSC…`](https://explorer.solana.com/tx/4AoQfwSCPE18fCDRcMAM7kQy3x4Cq3rUnCfF5vVYKkPYXqoE2eYFcLwLPJ7BgSATQSmkLTTiuCrXwQCR3gm8ftvs?cluster=devnet) |
+| Reveal | The collector opens the winner's note 10 s after the end | [`4PF8rYwY…`](https://explorer.solana.com/tx/4PF8rYwYCwsNDhiK7AXdskPXgi7zKhrquHP3cB3VW5fkUFgEL2tBrGaRKn591Czrhbkm6cdmxrw5V3mfEF4RcPmW?cluster=devnet) |
+| Payout | $1.96 to the winner's wallet, 2.00x the position, 55 s after the end, with nobody clicking anything | [`3ucYSojt…`](https://explorer.solana.com/tx/3ucYSojtFBd3QoM1J5gAve8jJ4CowS5Ft3AmkvuiDU5EwRW6KasrY39C7Qg5NRtmadBq9NfxjKarpe8DxjgPoyKY?cluster=devnet) |
 
-The Down pick and the house's Down seed were never opened: on chain they are still two sealed commitments.
+The Down position and the house's Down seed were never opened: on chain they are still two sealed commitments.
 
 ## What is new in this hackathon
 
@@ -57,29 +70,30 @@ Everything from commit `d9ce602` (7 Dec 2026) onwards.
 
 | Built during the hackathon | Where |
 |---|---|
-| The market program: sealed tickets, a sealed pick in one transaction (`bet_direct`), results and payouts signed with Falcon and checked on chain, fixed-share claims, sweep, refunds | `programs/vineland-market` |
-| Rounds: an oracle that opens a market, seeds one house pick per side, reads the start and finish prices and signs the result | `client/src/bin/vsm.rs`, `client/src/market.rs` |
+| The market program: sealed tickets, a sealed position in one transaction (`bet_direct`), results and payouts signed with Falcon and checked on chain, fixed-share claims, sweep, refunds | `programs/vineland-market` |
+| Rounds: an oracle that opens a market when it is asked for, seeds one house position per side, reads the start and finish prices and signs the result. Four round lengths on three assets, short rounds settled on one-second candles | `client/src/bin/vsm.rs`, `client/src/market.rs` |
 | The engine's HTTP API | `client/src/bin/vsm-node.rs` |
 | The collector that pays winners from time-locked notes | `bot/autocollect.mjs` |
-| The player's Falcon key in the browser | `falcon-wasm` |
-| The site: one-tap play, practice mode, the embed and the builders' page | `app/` |
+| The trader's Falcon key in the browser | `falcon-wasm` |
+| The site: market selector, order ticket, sealed book, one-tap positions, practice mode, the embed and the builders' page | `app/` |
 | The copy-bot adversary and its recorded run | `bot/`, `docs/copycat-live-2026-12-07.json` |
 
 What it stands on, built before: the Vineland privacy layer (a shielded pool, a Circle-STARK verifier on Solana and its relayer;
-commits of 27 Oct to 2 Nov 2026, described in `README.md`). The market program can take a pick paid through it, which hides the
+commits of 27 Oct to 2 Nov 2026, described in `README.md`). The market program can take a position paid through it, which hides the
 wallet as well as the side.
 
 ## Why Solana
 
-- **A pick is one transaction** and the player holds no SOL. The relayer pays for it: 610,125 lamports, rent and fee together.
-  From the public site a pick took 2.6 s from the tap to "sealed" (6.1 s for a first pick, which also sets the wallet up),
-  measured with a browser on 8 Dec 2026.
+- **A position is one transaction** and the trader holds no SOL. The relayer pays for it: 610,125 lamports, rent and fee together.
+  Seven taps measured on 8 Dec 2026 with a browser against the live node took between 2.3 s and 6.1 s from the tap to "sealed".
+- **A ten-second market is a real market.** It is created, seeded, locked, settled and paid on chain like any other. That takes
+  blocks this fast and fees this small.
 - **The program checks a Falcon signature itself.** A payout authorized with FN-DSA-512 costs 620,005 compute units, inside one
   transaction. The signature is 666 bytes and the public key 897.
-- **A market is cheap enough to open every few minutes.** One round costs the house 3,050,325 lamports in rent and fees (operator
-  1,810,075, relayer 1,240,250, measured on devnet). Rounds are opened only while someone is on the page.
-- **The whole STARK is checked on chain** when a pick is paid through the privacy layer: 213 transactions, 12 minutes in our run.
-  That is why short rounds use Falcon alone.
+- **A market is cheap enough to open on demand.** One round costs the house 3,050,325 lamports in rent and fees (operator
+  1,810,075, relayer 1,240,250, measured on devnet). Markets are opened only while someone is watching them.
+- **The whole STARK is checked on chain** when a position is paid through the privacy layer: 213 transactions, 12 minutes in our
+  run. That is why short rounds use Falcon alone.
 
 ## How a round works
 
@@ -87,51 +101,65 @@ wallet as well as the side.
 C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public_key))
 ```
 
-1. While someone is playing, the oracle keeps the next rounds open. Each is a market created with its lock time `L` and its end
-   time `E` two minutes later, seeded with one pick on each side. The next round locks a minute after the one before it ends,
-   so a player sees a result and still has time to pick again. With nobody on the page, no round is opened.
-2. A player's browser draws a salt, computes `C` and sends only `C` and the paying wallet. The program escrows the stake under `C`.
+1. A page says which market it is showing (an asset and a round length). While someone is on it, the oracle keeps that market's
+   next rounds open: each is created with its lock time `L` and its end time `E`, and seeded with one position on each side. With
+   nobody watching, no round is opened.
+2. A trader's browser draws a salt, computes `C` and sends only `C` and the paying wallet. The program escrows the stake under `C`.
 3. The browser encrypts the payout instructions (side, salt, a Falcon signature over the destination) to the drand round at `E` and
    leaves them with the node. Nobody can open them before `E`.
-4. At `L` the market stops taking picks. The start price is the first price the source publishes at or after `L`; the finish price is
-   the first at or after `E`. Up wins if the finish is above the start; level counts as Down. Each of the two must be dated within
-   90 seconds of its moment. If the source gives no such price, nothing stands in for it and the round is called off.
+4. At `L` the market stops taking positions. Up wins if the finish is above the start; level counts as Down.
+   - Rounds under five minutes settle on Binance one-second candles: the start is the close of the candle that opens at second
+     `L`, the finish the close of the one that opens at second `E`. A level finish walks forward a second at a time, ten at most.
+     A candle counts only if it is read within 30 seconds.
+   - Longer rounds settle on CoinGecko: the first price it publishes at or after `L`, and the first at or after `E`, each dated
+     within 90 seconds of its moment.
+   - If the source gives no such price, nothing stands in for it and the round is called off and refunded.
 5. The oracle signs the outcome with its Falcon key. The program verifies that signature before it accepts the result.
-6. The collector opens the notes that are now readable, reveals the winning picks and claims each share to its owner. The program
-   checks the player's Falcon signature over the destination, so a copied signature cannot redirect a payout.
-7. After the reveal window the leftovers are swept. A market that is never resolved can be refunded by each player.
+6. The collector opens the notes that are now readable, reveals the winning positions and claims each share to its owner. The
+   program checks the trader's Falcon signature over the destination, so a copied signature cannot redirect a payout.
+7. After the reveal window the leftovers are swept. A market that is never resolved can be refunded by each trader.
 
-## What a pick reveals
+## What a position reveals
 
 | | An open market | Sealed |
 |---|---|---|
-| Which side you took | Public the moment you bet | Hidden until the round ends |
-| How the pot is splitting | Public, live | Hidden until the round ends, from the operator too |
-| Betting at the last second | Possible | Not possible: picks close before the start |
-| That you made a pick | Public | Public: your wallet pays for it |
-| A pick that lost | Public | Never opened |
+| Which side you took | Public the moment you trade | Hidden until the round ends |
+| How the pool is splitting | Public, live | Hidden until the round ends, from the operator too |
+| Trading at the last second | Possible | Not possible: the book locks before the start |
+| That you took a position | Public | Public: your wallet pays for it |
+| A position that lost | Public | Never opened |
 
 The limits, plainly:
 
 - The time lock rests on the drand network: opening a side early would take most of that network acting together.
-- After a round ends, the node that pays the winners can read the side of every pick that asked to be paid on its own, the losing
-  ones included.
-- Only winners open their picks, so a pick that never opens was most likely a loser.
-- There is one price source (CoinGecko) and one oracle key. The node, the oracle and the collector run on one machine today.
-- The relayer pays for every pick. The node caps new wallets at 60 an hour and 5 per address; nothing caps picks from a wallet
-  that is already set up.
-- The play wallet's key lives in the browser's storage. Clearing the browser loses it.
-- Rent of ticket and market accounts is not reclaimed yet. No audit. Test network, play money.
+- After a round ends, the node that pays the winners can read the side of every position that asked to be paid on its own, the
+  losing ones included.
+- Only winners open their positions, so a position that never opens was most likely a loser.
+- A position cannot be sold before the round ends. It is a sealed parimutuel pool, not an order book: there is no price to sell at
+  until the sides open.
+- There is one price source per round length and one oracle key. The node, the oracle and the collector run on one machine today.
+- Markets are created one at a time. A market nobody was watching took 34 s to accept its first position in one run and 94 s in
+  another, and several ten-second markets watched at once fall behind.
+- Solflare's extension blocks every transaction from this site ("Scam site detected") and gives no way past it, so the page does
+  not offer it. Other Wallet Standard wallets go through the same code path, which we have not run end to end with one. The browser
+  wallet is the path we tested.
+- The relayer pays for every position. The node caps new wallets at 60 an hour and 12 per address; nothing caps positions from a
+  wallet that is already set up.
+- The browser wallet's key lives in the browser's storage. Clearing the browser loses it.
+- Rent of ticket and market accounts is not reclaimed yet. No audit. Test network, test dollars.
 
 ## The engine for other apps
 
 The site is one client of an open HTTP API. `?embed=1` renders the round alone for an iframe, and
 [`/build.html`](https://vineland-sealed.vercel.app/build.html) shows it running inside another page with the snippet and the routes.
-The API is only ever sent a commitment, never a side.
+A position reaches the API as a commitment. Its side reaches the API only inside a note that stays locked until the round ends.
+
+Where this goes: any app that wants an instant market for its own users (a wallet, a community, a trading app) asks the engine for
+one, and its users' sides stay sealed from each other, from bots and from the app itself.
 
 ## Business model
 
-- A fee on each pot: 200 basis points are coded in the program (commit `600297d`). It is not switched on in this devnet deployment.
+- A fee on each pool: 200 basis points are coded in the program (commit `600297d`). It is not switched on in this devnet deployment.
 - The engine for other apps: embeds and API calls, priced by use. Not built yet.
 
 ## Run it
@@ -143,11 +171,13 @@ cd programs/vineland-market && cargo test
 # the client, the node and the oracle
 cd client && cargo build --bin vsm --bin vsm-node && cargo test --bin vsm --bin vsm-node
 
-# the stack against devnet (keys and state live in ~/.vineland/devnet/sealed)
-./target/debug/vsm-node --bind 127.0.0.1:8799 --setups-per-hour 60 --setups-per-client 5
-./target/debug/vsm oracle --round 120 --reveal 40 --assets SOL --seed 1 --on-demand 60 --warmup 60 --gap 60 --tick 8
-(cd ../bot && node autocollect.mjs)
+# the stack against devnet (keys and state live in ~/.vineland/devnet/sealed):
+# the RPC door, the node, the oracle, the collector and a tunnel
+scripts/sealed-stack.sh install     # copies the built engine out of the build tree
+scripts/sealed-stack.sh start
+scripts/sealed-stack.sh status
 
 # the site
-cd app && pnpm install && pnpm dev          # add ?practice=1 to play without a node
+cd app && pnpm install && pnpm dev          # add ?practice=1 to try it without a node
+node --test src/market.test.mjs src/landed.test.mjs
 ```

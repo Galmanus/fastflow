@@ -283,14 +283,6 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
 
       <p className={`slip__note${note ? ` slip__note--${note.kind}` : ""}`} aria-live="polite">
         {note?.text || rest}
-        {!note && latest && onChain(latest.bet_tx) && (
-          <>
-            {" "}
-            <a href={tx(latest.bet_tx)} target="_blank" rel="noreferrer">
-              See what Solana recorded
-            </a>
-          </>
-        )}
       </p>
       {next && !consent && <Book round={next} mine={mine} cost={cost} />}
 

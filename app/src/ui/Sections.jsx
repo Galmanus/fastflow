@@ -15,6 +15,8 @@ const ROWS = [
 const NEW = [
   "The market program: sealed positions, results and payouts signed with Falcon and checked on chain",
   "Rounds that lock before they start, so speed is worth nothing",
+  "Markets on SOL, BTC and ETH, from 10 seconds to 1 hour, each opened on Solana when someone asks for it",
+  "A sealed book and an order ticket that shows the honest payout range instead of a price",
   "Payouts locked in time that arrive on their own, with no claim button",
   "One-tap positions from a wallet made in the browser, with no sign-up",
   "The engine as a service: an open API and a round any site can embed",
@@ -49,7 +51,8 @@ export default function Sections({ asset, length }) {
           </li>
         </ol>
         <p className="fine">
-          The start and the finish are the first prices CoinGecko publishes after each moment, so nobody knows them in advance. The house
+          A round under five minutes starts and finishes on Binance one-second candles: the price of the second it locks and of the
+          second it ends. A longer round uses the first prices CoinGecko publishes after each moment. Nobody knows either in advance. The house
           seeds one position on each side of every round, so there is always a pool to win.
         </p>
       </section>

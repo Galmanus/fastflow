@@ -30,7 +30,11 @@ export default function Book({ round, mine, cost }) {
   useEffect(() => setList(null), [round.market]);
 
   const own = Object.fromEntries(mine.map((t) => [t.commitment, t]));
-  const all = (list || []).slice().sort((a, b) => b.ts - a.ts);
+  // The trader's own positions are on this device before the node's list has caught up
+  // with them, and they lead the book: they are the lines with something to read.
+  const seen = new Set((list || []).map((c) => c.commitment));
+  const fresh = mine.filter((t) => t.state !== "sending" && !seen.has(t.commitment)).map((t) => ({ commitment: t.commitment, ts: t.created || 0, signature: t.bet_tx, house: false }));
+  const all = [...(list || []), ...fresh].sort((a, b) => !!own[b.commitment] - !!own[a.commitment] || b.ts - a.ts);
   const n = Math.max(all.length, round.sealed_count || 0);
   return (
     <div className="book">
