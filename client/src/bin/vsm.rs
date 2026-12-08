@@ -3,20 +3,38 @@
 //!   vsm setup [--members N]                         fresh test dollar, pool, N deposited notes
 //!   vsm add-members --n N                           N more deposited notes in the same pool
 //!   vsm resolver                                    FN-DSA-512 resolver key for this program (key reused from disk)
-//!   vsm create --question <q> (--close-in <min> | --close-at <unix>) [--deadline-in <min>] [--window <min>] [--price-open <P>] [--asset A]
-//!   vsm bet --market <pk> (--side yes|no | --commitment <C>) [--fast] [--progress-json]
-//!   vsm resolve --market <pk> --outcome yes|no [--price-close <x>] [--source <s>]
+//!   vsm create --question <q> (--close-in <min> | --close-at <unix>) [--deadline-in <min> | --deadline-secs <s>]
+//!              [--window <min> | --window-secs <s>] [--price-open <P>] [--asset A] [--round <secs>]
+//!   vsm bet --market <pk> (--side yes|no | --commitment <C>) [--fast [--owner <wallet> [--ticket-amount <units>]]] [--progress-json]
+//!           --ticket-amount: the caller (the node) read the market and the wallet a moment ago and
+//!           hands over what a ticket costs; nothing is then read before the transaction is sent
+//!   vsm seed --market <pk> [--n N]                  N house tickets on each side (one house FN-DSA-512 key)
+//!   vsm resolve --market <pk> --outcome yes|no [--price-close <x>] [--close-obs-ts <unix>]
 //!   vsm reveal --market <pk> [--ticket <C> | --commitment <C> --side yes|no --salt <hex> --key-hash <hex>]
 //!   vsm destination --owner <wallet>                the owner's token account of the pool mint (created if missing)
 //!   vsm claim --market <pk> [--ticket <C>] [--to <wallet>] | --commitment <C> --destination <ta> --vk <hex> --sig <hex>
 //!   vsm refund --market <pk> [--ticket <C>] [--to <wallet>] | --commitment <C> --side --salt --key-hash --destination --vk --sig
 //!   vsm sweep --market <pk>
 //!   vsm status --market <pk> [--json] [--public]
-//!   vsm markets                                     every v2 market made here, public view (JSON)
+//!   vsm markets [--recent N]                        every v2 market made here, public view (JSON);
+//!                                                   --recent: the unfinished ones and the N last finished per asset
 //!   vsm ticket --market <pk> --commitment <C>       {state, key_hash} read from chain (JSON)
 //!   vsm tickets --market <pk>                       every ticket of a market, newest first (JSON)
 //!   vsm price [--asset A] | vsm price-history [--asset A] --from <unix> --to <unix>   A/USD, A = SOL|BTC|ETH (JSON)
-//!   vsm oracle [--once]                             hourly SOL, BTC, ETH markets: create, resolve with Falcon, pay local winners
+//!   vsm oracle [--once] [--round <secs>] [--reveal <secs>] [--assets SOL,BTC,ETH] [--seed N] [--tick <secs>]
+//!              [--on-demand <secs> [--warmup <secs>]] [--dry-run]
+//!                                                   rounds: open, seed, lock, resolve with Falcon, pay the house, sweep.
+//!                                                   --tick: seconds between two looks at the price (5).
+//!                                                   --on-demand: rounds only while the node saw a player in the last
+//!                                                   <secs> (GET /api/markets?active=1); the first one locks --warmup
+//!                                                   (75) s later, the next ones back to back. Without it: the fixed grid.
+//!   vsm play-start --owner <wallet>                 what a wallet needs to bet from its own token account (JSON, maybe a tx to sign)
+//!   vsm play-transfer --owner <wallet> --to <wallet> --amount <base units>   a transfer of play dollars for the wallet to sign (JSON)
+//!   vsm play-submit --tx <base64> [--owner <wallet>]   send a play-start or play-transfer transaction once the wallet signed it
+//!   vsm play-balance --owner <wallet>               {token_account, exists, balance, allowance, ready}
+//!   vsm play-sign --keypair <file> --tx <base64>    test helper: add a local keypair's signature to a transaction
+//!   vsm play-ticket --market <pk> --side yes|no --owner <wallet> [--key <file>]
+//!                                                   test helper: what a browser makes for one bet (--key: one FN-DSA-512 key for many)
 //!   vsm close-buffer --buffer <pk>                  rent back from a bet interrupted mid-verification
 //!
 //! Two ways to bet. `--side` keeps the side, the salt and a fresh FN-DSA-512 key
@@ -29,17 +47,25 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use solana_client::client_error::Result as ClientResult;
+use solana_client::nonblocking::rpc_client::RpcClient as AsyncRpcClient;
+use solana_client::rpc_client::{RpcClient, RpcClientConfig};
+use solana_client::rpc_request::RpcRequest;
+use solana_client::rpc_sender::{RpcSender, RpcTransportStats};
+use solana_sdk::commitment_config::CommitmentConfig;
+use solana_sdk::program_option::COption;
 use solana_sdk::program_pack::Pack;
 use solana_sdk::{
     instruction::Instruction,
     pubkey::Pubkey,
     signature::{read_keypair_file, write_keypair_file, Keypair, Signature, Signer},
     system_instruction,
+    transaction::Transaction,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use vineland_client::market::{self as mk, MarketState, MyTicket, TicketSecret, TicketState};
 use vineland_client::v2::{self, allow_ix, deposit_ix, insert_ixs, token_account_ixs, withdraw_ix, Rpc, VERIFIER_ID};
 use vineland_client::{prove_withdraw_bound, staged_withdraw_txs, tree_from_deposits, Note};
@@ -48,10 +74,45 @@ use riverrun_m31_verifier::client as staged_client;
 const NOTE: u64 = 1_000_000;
 const FEE_BPS: u16 = 197;
 const K_MIN: u32 = 3;
-/// Oracle markets: the reveal window and how long before the close a new one opens.
+/// The hourly markets made before rounds: their reveal window and resolve deadline.
 const ORACLE_WINDOW_MIN: i64 = 10;
 const ORACLE_DEADLINE_MIN: i64 = 24 * 60;
-const ORACLE_MIN_OPEN_SECS: i64 = 20 * 60;
+/// Rounds: bets lock when a round starts; it is live for `round` seconds.
+const ROUND_SECS: i64 = 300;
+const ROUND_REVEAL_SECS: i64 = 75;
+/// The resolver may answer until this long after a round ends; after that the market is void.
+const ROUND_DEADLINE_SECS: i64 = 900;
+/// A round is only opened while bets still have this long to land.
+const ROUND_MIN_OPEN_SECS: i64 = 20;
+const ORACLE_TICK_SECS: u64 = 5;
+/// Binance stands in for a round's price only once CoinGecko has been silent this long past the boundary.
+const FALLBACK_AFTER_SECS: i64 = 60;
+/// A missed open is taken from the price history only if a point lies this close to the lock.
+const BACKFILL_MAX_GAP_SECS: i64 = 150;
+/// The price history has one point every five minutes: it can date a lock only on that grid.
+const HISTORY_STEP_SECS: i64 = 300;
+/// On demand, the first round after an idle spell locks this long after it is asked for,
+/// and every lock time is a multiple of DEMAND_STEP_SECS.
+const ROUND_WARMUP_SECS: i64 = 75;
+const DEMAND_STEP_SECS: i64 = 5;
+/// A round settled strictly (on demand, or locked off the history's grid) takes for its lock
+/// or its end only a price the source dated within this long after that moment. A moment
+/// the oracle did not see is never guessed: the round stays unresolved and refunds.
+const OBSERVE_WITHIN_SECS: i64 = 90;
+/// How long past that the oracle still waits for a price already dated in time to show up.
+const SHOWS_UP_WITHIN_SECS: i64 = 30;
+/// For this long after a lock or an end, while the round is still owed that price, a tick
+/// only reads the price: the transactions that can wait (claims, sweeps, new rounds) do.
+const READING_FIRST_SECS: i64 = 90;
+/// How long after its end the oracle keeps settling a round (house claim, sweep).
+const ROUND_SETTLE_SECS: i64 = 3600;
+/// The relayer pays the rent of every house ticket; below this it stops seeding.
+const SEED_MIN_RELAYER_LAMPORTS: u64 = 50_000_000;
+/// Playing from a wallet: the node tops a low balance up to PLAY_GRANT_TO play dollars, and the
+/// wallet approves the relayer for PLAY_APPROVE once (again when under PLAY_MIN_ALLOWANCE).
+const PLAY_GRANT_TO: u64 = 20_000_000;
+const PLAY_APPROVE: u64 = 1_000_000_000;
+const PLAY_MIN_ALLOWANCE: u64 = 100_000_000;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Member {
@@ -80,12 +141,58 @@ struct MarketEntry {
     /// SOL | BTC | ETH; markets made before assets existed are SOL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     asset: Option<String>,
+    /// A round (`vsm oracle`): bets lock at close_ts, the round is live until end_ts, and
+    /// price_open is what the source showed first at or after the lock (null until then).
+    /// Entries without it are the hourly threshold markets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    round_secs: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end_ts: Option<i64>,
+    /// When the price source last updated the open / close price it gave.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open_obs_ts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    close_obs_ts: Option<i64>,
+    /// House tickets on each side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seeds: Option<u32>,
+    /// The reveal window asked at creation (the chain holds the one that counts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reveal_secs: Option<i64>,
+    /// A swept market's last numbers, so listing it costs no RPC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fin: Option<Final>,
 }
 
 impl MarketEntry {
     fn asset(&self) -> &str {
         self.asset.as_deref().unwrap_or("SOL")
     }
+    /// When the price that decides the market is read: a round's end, an hourly market's close.
+    fn end(&self) -> Option<i64> {
+        self.end_ts.or(self.close_ts)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Final {
+    close_ts: i64,
+    resolve_deadline_ts: i64,
+    reveal_end_ts: i64,
+    ticket_amount: u64,
+    pot: u64,
+    sealed_count: u32,
+    outcome: u8,
+    winners: u32,
+    share: u64,
+}
+
+/// The house seeds every round with this one FN-DSA-512 key (hex).
+#[derive(Serialize, Deserialize, Clone)]
+struct HouseKey {
+    sk: String,
+    vk: String,
+    key_hash: String,
 }
 
 /// (symbol, CoinGecko id, Binance USDT pair) for every asset the oracle lists.
@@ -113,6 +220,8 @@ struct State {
     members: Vec<Member>,
     markets: Vec<MarketEntry>,
     tickets: Vec<TicketSecret>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    house: Option<HouseKey>,
 }
 
 fn dir() -> PathBuf {
@@ -166,10 +275,95 @@ fn die(msg: &str) -> ! {
     eprintln!("{msg}");
     std::process::exit(1)
 }
+/// An RPC call slower than this says so on stderr.
+const SLOW_RPC_SECS: f64 = 2.0;
+/// How long a stamp in the state directory stands for the mainnet check (see `rpc`).
+const CLUSTER_STAMP_SECS: i64 = 300;
+
+/// What a slow RPC call leaves on stderr. `vsm-node` keeps the last one of a bet in its job.
+fn slow_line(method: &str, took: Duration) -> Option<String> {
+    (took.as_secs_f64() > SLOW_RPC_SECS).then(|| format!("slow rpc: {method} took {:.1} s", took.as_secs_f64()))
+}
+
+/// The RPC transport, with every call timed. The Solana client sleeps inside a call
+/// when the RPC answers 429 (for as long as its Retry-After says, up to five times),
+/// and nothing else shows that wait. Wraps a whole client only to reach its
+/// transport, which `solana-client` does not export by itself.
+struct TimedSender(AsyncRpcClient);
+
+impl RpcSender for TimedSender {
+    // `async fn send`, written the way #[async_trait] expands it: no new dependency.
+    fn send<'a, 't>(
+        &'a self,
+        request: RpcRequest,
+        params: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ClientResult<serde_json::Value>> + Send + 't>>
+    where
+        'a: 't,
+        Self: 't,
+    {
+        Box::pin(async move {
+            let started = Instant::now();
+            let out = self.0.send::<serde_json::Value>(request, params).await;
+            if let Some(line) = slow_line(&request.to_string(), started.elapsed()) {
+                eprintln!("{line}");
+            }
+            out
+        })
+    }
+    fn get_transport_stats(&self) -> RpcTransportStats {
+        self.0.get_transport_stats()
+    }
+    fn url(&self) -> String {
+        self.0.url()
+    }
+}
+
+/// A `confirmed` client over `inner`'s transport, timed.
+fn timed_client(inner: AsyncRpcClient) -> RpcClient {
+    RpcClient::new_sender(TimedSender(inner), RpcClientConfig::with_commitment(CommitmentConfig::confirmed()))
+}
+
+/// `Rpc::new(url)` with every call timed.
+fn rpc_at(url: String) -> Rpc {
+    Rpc { client: timed_client(AsyncRpcClient::new_with_commitment(url.clone(), CommitmentConfig::confirmed())), url }
+}
+
+/// The stamp a process leaves after the RPC at `url` proved not to be mainnet:
+/// sha256 of the URL (it may carry an API key) and when.
+fn cluster_stamp(url: &str, at: i64) -> String {
+    serde_json::json!({"rpc": hex::encode(Sha256::digest(url.as_bytes())), "at": at}).to_string()
+}
+
+/// Whether `stamp` says that this very `url` passed the mainnet check less than
+/// CLUSTER_STAMP_SECS before `t`. Never for a URL that names mainnet.
+fn cluster_stamp_holds(stamp: &str, url: &str, t: i64) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(stamp) else { return false };
+    !url.to_ascii_lowercase().contains("mainnet")
+        && v["rpc"].as_str() == Some(hex::encode(Sha256::digest(url.as_bytes())).as_str())
+        && v["at"].as_i64().is_some_and(|at| (0..CLUSTER_STAMP_SECS).contains(&(t - at)))
+}
+
+/// Every process asks the cluster for its genesis hash before anything else and
+/// refuses mainnet. Under VINELAND_CLUSTER_STAMP=1 (off unless the operator sets it,
+/// for a node that starts a `vsm` per request on a rate-limited RPC) a process that
+/// got the answer leaves a stamp in the state directory, and for CLUSTER_STAMP_SECS
+/// the next ones take it instead of asking again: same URL only, and a URL that
+/// names mainnet is refused whatever the stamp says.
 fn rpc() -> Rpc {
-    let url = std::env::var("VINELAND_RPC").unwrap_or_else(|_| "https://api.devnet.solana.com".into());
-    let r = Rpc::new(&url);
-    r.refuse_mainnet().expect("devnet only");
+    let r = rpc_at(std::env::var("VINELAND_RPC").unwrap_or_else(|_| "https://api.devnet.solana.com".into()));
+    let stamp = std::env::var("VINELAND_CLUSTER_STAMP").is_ok_and(|v| v == "1").then(|| dir().join("cluster.ok"));
+    if stamp.as_ref().is_some_and(|p| std::fs::read_to_string(p).is_ok_and(|text| cluster_stamp_holds(&text, &r.url, now()))) {
+        return r;
+    }
+    if let Err(e) = r.refuse_mainnet() {
+        die(&format!("devnet only: {}", e.lines().next().unwrap_or("")));
+    }
+    if let Some(p) = stamp {
+        // Best effort: without a stamp the next process asks for itself.
+        let tmp = p.with_extension(format!("ok.{}", std::process::id()));
+        let _ = std::fs::write(&tmp, cluster_stamp(&r.url, now())).and_then(|_| std::fs::rename(&tmp, &p));
+    }
     r
 }
 fn land(r: &Rpc, label: &str, ixs: &[Instruction], payer: &Keypair, extra: &[&Keypair]) -> Signature {
@@ -246,13 +440,19 @@ fn main() {
                 (None, Some(m)) => now() + m.parse::<i64>().unwrap() * 60,
                 _ => die("--close-at <unix> or --close-in <min>"),
             };
+            // Seconds when given (rounds), minutes otherwise.
+            let secs = |in_secs: &str, in_min: &str, default_min: i64| match arg(&a, in_secs) {
+                Some(n) => n.parse::<i64>().unwrap_or_else(|_| die(&format!("{in_secs} must be seconds"))),
+                None => arg(&a, in_min).map(|n| n.parse::<i64>().unwrap()).unwrap_or(default_min) * 60,
+            };
             create(
                 &need(&a, "--question"),
                 close_at,
-                arg(&a, "--deadline-in").map(|n| n.parse().unwrap()).unwrap_or(24 * 60) * 60,
-                arg(&a, "--window").map(|n| n.parse().unwrap()).unwrap_or(60) * 60,
+                secs("--deadline-secs", "--deadline-in", 24 * 60),
+                secs("--window-secs", "--window", 60),
                 arg(&a, "--price-open").map(|p| p.parse().unwrap()),
                 arg(&a, "--asset").map(|x| asset_info(&x).0.to_string()),
+                arg(&a, "--round").map(|n| n.parse().unwrap_or_else(|_| die("--round must be seconds"))),
             );
         }
         "bet" => {
@@ -261,13 +461,26 @@ fn main() {
                 (None, Some(c)) => Bet::Relay(h32(&c, "commitment")),
                 _ => die("exactly one of --side or --commitment"),
             };
+            let owner = arg(&a, "--owner").map(|o| pkey(&o));
+            let checked = arg(&a, "--ticket-amount").map(|n| n.parse::<u64>().unwrap_or_else(|_| die("--ticket-amount must be a number of base units")));
+            if checked.is_some() && !(flag(&a, "--fast") && owner.is_some()) {
+                die("--ticket-amount needs --fast --owner")
+            }
             if flag(&a, "--fast") {
-                bet_fast(&market(), how, flag(&a, "--progress-json"))
+                bet_fast(&market(), how, flag(&a, "--progress-json"), owner, checked)
+            } else if owner.is_some() {
+                die("--owner needs --fast")
             } else {
                 bet(&market(), how, flag(&a, "--progress-json"))
             }
         }
-        "resolve" => resolve(&market(), side_arg(&need(&a, "--outcome")), arg(&a, "--price-close").map(|p| p.parse().unwrap())),
+        "seed" => seed(&market(), arg(&a, "--n").map(|n| n.parse().unwrap_or_else(|_| die("--n must be a number"))).unwrap_or(1)),
+        "resolve" => resolve(
+            &market(),
+            side_arg(&need(&a, "--outcome")),
+            arg(&a, "--price-close").map(|p| p.parse().unwrap()),
+            arg(&a, "--close-obs-ts").map(|p| p.parse().unwrap_or_else(|_| die("--close-obs-ts must be unix seconds"))),
+        ),
         "reveal" => match arg(&a, "--commitment") {
             Some(c) => reveal_relay(
                 &market(),
@@ -297,7 +510,7 @@ fn main() {
         },
         "sweep" => sweep(&market()),
         "status" => status(&market(), flag(&a, "--json"), flag(&a, "--public")),
-        "markets" => markets(),
+        "markets" => markets(arg(&a, "--recent").map(|n| n.parse().unwrap_or_else(|_| die("--recent must be a number")))),
         "ticket" => ticket(&market(), &h32(&need(&a, "--commitment"), "commitment")),
         "tickets" => tickets(&market()),
         "price" => price(asset_info(&arg(&a, "--asset").unwrap_or_else(|| "SOL".into())).0),
@@ -306,10 +519,21 @@ fn main() {
             need(&a, "--from").parse().unwrap_or_else(|_| die("--from must be unix seconds")),
             need(&a, "--to").parse().unwrap_or_else(|_| die("--to must be unix seconds")),
         ),
-        "oracle" => oracle(flag(&a, "--once")),
+        "oracle" => oracle(flag(&a, "--once"), RoundCfg::from_args(&a)),
+        "play-start" => play_start(&pkey(&need(&a, "--owner"))),
+        "play-submit" => play_submit(&need(&a, "--tx"), arg(&a, "--owner").map(|o| pkey(&o)), flag(&a, "--cosign")),
+        "play-balance" => play_balance(&pkey(&need(&a, "--owner"))),
+        "play-transfer" => play_transfer(
+            &pkey(&need(&a, "--owner")),
+            &pkey(&need(&a, "--to")),
+            need(&a, "--amount").parse().unwrap_or_else(|_| die("--amount must be a whole number of base units")),
+        ),
+        "play-sign" => play_sign(&need(&a, "--keypair"), &need(&a, "--tx")),
+        "play-ticket" => play_ticket(&market(), side_arg(&need(&a, "--side")), &pkey(&need(&a, "--owner")), arg(&a, "--key")),
         "close-buffer" => close_buffer(&pkey(&need(&a, "--buffer"))),
         _ => {
-            eprintln!("{}", include_str!("vsm.rs").lines().skip(2).take(19).map(|l| l.trim_start_matches("//!")).collect::<Vec<_>>().join("\n"));
+            let usage = include_str!("vsm.rs").lines().skip(2).map(|l| l.trim_start_matches("//!")).take_while(|l| !l.trim().is_empty());
+            eprintln!("{}", usage.collect::<Vec<_>>().join("\n"));
             std::process::exit(if cmd == "help" { 0 } else { 2 })
         }
     }
@@ -429,26 +653,49 @@ fn resolver() {
     println!("resolver {resolver}");
 }
 
-fn create(question: &str, close_ts: i64, deadline_secs: i64, window_secs: i64, price_open: Option<f64>, asset: Option<String>) -> Pubkey {
+fn create(question: &str, close_ts: i64, deadline_secs: i64, window_secs: i64, price_open: Option<f64>, asset: Option<String>, round: Option<i64>) -> Pubkey {
     let r = rpc();
     let s = load();
     let operator = key(&s.operator);
     let oracle = key(s.oracle.as_ref().unwrap_or_else(|| die("run `vsm resolver` first")));
     let qh: [u8; 32] = Sha256::digest(question.as_bytes()).into();
-    let id = with_state(|s| s.markets.iter().map(|e| e.market_id).max().unwrap_or(0) + 1);
-    let ix = mk::create_market_ix(
-        &operator.pubkey(),
-        id,
-        qh,
-        close_ts,
-        close_ts + deadline_secs,
-        window_secs,
-        &pkey(&s.pool),
-        &pkey(&s.mint),
-        &pkey(&s.treasury),
-        &mk::resolver_address(&oracle.pubkey()),
-    );
-    land(&r, "create market", &[ix], &operator, &[]);
+    let deadline_ts = close_ts + deadline_secs;
+    // The next id, unless its account is already on chain: an earlier try landed and its
+    // answer was lost, so the state never heard of it. If it is this very market it is
+    // recorded now; anything else is stepped over. Left alone, that one lost answer would
+    // refuse every later market with "already in use".
+    let mut id = with_state(|s| s.markets.iter().map(|e| e.market_id).max().unwrap_or(0) + 1);
+    let mut on_chain = false;
+    for _ in 0..32 {
+        match r.account(&mk::market_address(&operator.pubkey(), id)).unwrap_or_else(|e| die(&format!("rpc: {e}"))) {
+            None => break,
+            Some(a) => {
+                let found = Some(a).filter(|a| a.owner == mk::MARKET_ID).and_then(|a| MarketState::parse(&a.data));
+                if found.is_some_and(|m| same_market(&m, &qh, close_ts, deadline_ts, window_secs)) {
+                    on_chain = true;
+                    break;
+                }
+                id += 1;
+            }
+        }
+    }
+    if on_chain {
+        eprintln!("  market {id} is on chain from an earlier try: recording it");
+    } else {
+        let ix = mk::create_market_ix(
+            &operator.pubkey(),
+            id,
+            qh,
+            close_ts,
+            deadline_ts,
+            window_secs,
+            &pkey(&s.pool),
+            &pkey(&s.mint),
+            &pkey(&s.treasury),
+            &mk::resolver_address(&oracle.pubkey()),
+        );
+        land(&r, "create market", &[ix], &operator, &[]);
+    }
     let m = mk::market_address(&operator.pubkey(), id);
     with_state(|s| {
         s.markets.push(MarketEntry {
@@ -461,10 +708,22 @@ fn create(question: &str, close_ts: i64, deadline_secs: i64, window_secs: i64, p
             price_open,
             price_close: None,
             asset,
+            round_secs: round,
+            end_ts: round.map(|x| close_ts + x),
+            open_obs_ts: None,
+            close_obs_ts: None,
+            seeds: None,
+            reveal_secs: round.map(|_| window_secs),
+            fin: None,
         })
     });
     println!("market {m}");
     m
+}
+
+/// The market account found at an id is the one `create` was asked for.
+fn same_market(m: &MarketState, question_hash: &[u8; 32], close_ts: i64, deadline_ts: i64, window_secs: i64) -> bool {
+    m.question_hash == *question_hash && m.close_ts == close_ts && m.resolve_deadline_ts == deadline_ts && m.reveal_window_secs == window_secs
 }
 
 enum Bet {
@@ -510,11 +769,133 @@ fn new_commitment(r: &Rpc, market: &Pubkey, how: Bet, json: bool) -> [u8; 32] {
     }
 }
 
-/// The fast path: one transaction. The operator mints this ticket's play
-/// money to the relayer and the program moves it into the pot, sealed under
-/// the commitment. No STARK, so the funding wallet (the relayer's) is visible;
-/// the side is not, and the payout still needs the bettor's Falcon signature.
-fn bet_fast(market: &Pubkey, how: Bet, json: bool) {
+/// A bet that cannot be placed: `code` rides on the progress line so the node can say why.
+fn bet_failed(json: bool, code: &str, msg: &str) -> ! {
+    if json {
+        println!("{}", serde_json::json!({"stage": "failed", "landed": 0, "total": 0, "code": code}));
+    }
+    die(msg)
+}
+
+/// "0x1770" out of "... custom program error: 0x1770".
+fn program_error(line: &str) -> Option<&str> {
+    line.split("custom program error: ").nth(1).map(|c| c.split([';', ' ', '"']).next().unwrap_or(c).trim())
+}
+
+/// Why a wallet cannot pay for a ticket, if it cannot.
+fn why_not(acct: &PlayAccount, ticket: u64) -> Option<(&'static str, &'static str)> {
+    if acct.allowance < ticket {
+        Some(("approve", "Approve play in your wallet to bet"))
+    } else if acct.balance < ticket {
+        Some(("funds", "You are out of play dollars"))
+    } else {
+        None
+    }
+}
+
+/// The fast path: one transaction, sealed under the commitment. No STARK, so the
+/// funding account is visible; the side is not, and the payout still needs the
+/// bettor's Falcon signature. Two ways to fund it:
+/// - `owner`: the wallet's own token account pays, moved by the relayer as the
+///   delegate the wallet approved once (`vsm play-start`);
+/// - no owner (the house, the CLI): the operator mints the ticket's play money to
+///   the relayer, who pays.
+///
+/// `checked` (only with `owner`) is what a ticket costs, from a caller that read the
+/// market and the wallet a moment ago: then no account is read before the send. The
+/// program has the last word either way. A round that locked, an approval or a
+/// balance that ran out and a commitment that already has a ticket all fail the
+/// transaction itself, normally in the RPC's simulation, before any fee is paid.
+fn bet_fast(market: &Pubkey, how: Bet, json: bool, owner: Option<Pubkey>, checked: Option<u64>) {
+    let r = rpc();
+    let s = load();
+    let relayer = key(&s.relayer);
+    let mint = pkey(&s.mint);
+    let Some(owner) = owner else {
+        let m = market_state(&r, market);
+        if m.phase != 0 || now() >= m.close_ts {
+            bet_failed(json, "locked", "this market is closed for bets");
+        }
+        progress(json, "opening", 0, 0);
+        let c = new_commitment(&r, market, how, json);
+        progress(json, "sealing", 0, 1);
+        let operator = key(&s.operator);
+        let funding = destination(&r, &s, &relayer.pubkey());
+        let ixs = [
+            spl_token::instruction::mint_to(&spl_token::id(), &mint, &funding, &operator.pubkey(), &[], m.ticket_amount).unwrap(),
+            mk::bet_direct_ix(&relayer.pubkey(), market, &mint, &c, &funding, &relayer.pubkey()),
+        ];
+        return bet_sealed(json, &c, land(&r, "sealed bet (one transaction)", &ixs, &relayer, &[&operator]));
+    };
+    let ticket = checked.unwrap_or_else(|| {
+        let m = market_state(&r, market);
+        if m.phase != 0 || now() >= m.close_ts {
+            bet_failed(json, "locked", "This round just locked");
+        }
+        // Checked before anything is sent, so a refusal costs the relayer no fee.
+        if let Some((code, msg)) = why_not(&play_account(&r, &s, &owner), m.ticket_amount) {
+            bet_failed(json, code, msg);
+        }
+        m.ticket_amount
+    });
+    progress(json, "opening", 0, 0);
+    // A commitment made in the browser is not looked up first: the ticket is created
+    // by the transaction, and the program refuses one that exists.
+    let c = match how {
+        Bet::Relay(c) => c,
+        local => new_commitment(&r, market, local, json),
+    };
+    progress(json, "sealing", 0, 1);
+    let ix = mk::bet_direct_ix(&relayer.pubkey(), market, &mint, &c, &v2::ata(&owner, &mint), &relayer.pubkey());
+    match r.land(&[ix], &relayer, &[]) {
+        Ok((sig, _)) => {
+            eprintln!("  {:<44} {sig}", "sealed bet (from the wallet, one transaction)");
+            bet_sealed(json, &c, sig)
+        }
+        Err(e) => {
+            let line = e.lines().next().unwrap_or("");
+            eprintln!("  sealed bet FAIL {line}");
+            // 0x1770 is the market's AfterClose; the token program refuses a transfer
+            // over the balance or the approval with 0x1, a foreign delegate with 0x4;
+            // the system program refuses to create an account that exists with 0x0.
+            match program_error(line) {
+                Some("0x1770") => bet_failed(json, "locked", "This round just locked"),
+                Some("0x1") | Some("0x4") => match why_not(&play_account(&r, &s, &owner), ticket) {
+                    Some((code, msg)) => bet_failed(json, code, msg),
+                    None => bet_failed(json, "failed", "The bet did not go through. Try again."),
+                },
+                Some("0x0") if r.client.get_account(&mk::ticket_address(market, &c)).is_ok() => {
+                    progress(json, "failed", 0, 0);
+                    die("a ticket with this commitment already exists")
+                }
+                _ => bet_failed(json, "failed", "The bet did not go through. Try again."),
+            }
+        }
+    }
+}
+
+fn bet_sealed(json: bool, c: &[u8; 32], sig: Signature) {
+    if json {
+        println!("{}", serde_json::json!({"stage": "done", "landed": 1, "total": 1, "signature": sig.to_string()}));
+    }
+    println!("ticket {}", hex::encode(c));
+}
+
+/// The house key: one FN-DSA-512 pair for every seed, made once and kept in the state.
+fn house_key() -> HouseKey {
+    with_state(|s| {
+        if s.house.is_none() {
+            let (sk, vk) = mk::falcon_keygen();
+            s.house = Some(HouseKey { key_hash: hex::encode(mk::key_hash(&vk)), sk: hex::encode(sk), vk: hex::encode(vk) });
+        }
+        s.house.clone().unwrap()
+    })
+}
+
+/// `n` house tickets on each side of an open market, through the relayer-funded
+/// fast path, so a lone bettor always has someone on the other side. The secrets
+/// are recorded before anything is sent; a ticket that never lands is ignored later.
+fn seed(market: &Pubkey, n: u32) {
     let r = rpc();
     let s = load();
     let relayer = key(&s.relayer);
@@ -522,22 +903,52 @@ fn bet_fast(market: &Pubkey, how: Bet, json: bool) {
     let mint = pkey(&s.mint);
     let m = market_state(&r, market);
     if m.phase != 0 || now() >= m.close_ts {
-        progress(json, "failed", 0, 0);
         die("this market is closed for bets");
     }
-    progress(json, "opening", 0, 0);
-    let c = new_commitment(&r, market, how, json);
-    let funding = destination(&r, &s, &relayer.pubkey());
-    let ixs = [
-        spl_token::instruction::mint_to(&spl_token::id(), &mint, &funding, &operator.pubkey(), &[], m.ticket_amount).unwrap(),
-        mk::bet_direct_ix(&relayer.pubkey(), market, &mint, &c, &funding, &relayer.pubkey()),
-    ];
-    progress(json, "sealing", 0, 1);
-    let sig = land(&r, "sealed bet (one transaction)", &ixs, &relayer, &[&operator]);
-    if json {
-        println!("{}", serde_json::json!({"stage": "done", "landed": 1, "total": 1, "signature": sig.to_string()}));
+    if n == 0 || n > 8 {
+        die("--n must be between 1 and 8");
     }
-    println!("ticket {}", hex::encode(c));
+    let house = house_key();
+    let kh = h32(&house.key_hash, "house key hash");
+    let made: Vec<(u8, [u8; 32], [u8; 32])> = [1u8, 0]
+        .into_iter()
+        .flat_map(|side| std::iter::repeat_n(side, n as usize))
+        .map(|side| {
+            let salt = rand_bytes();
+            (side, salt, mk::commitment(market, side, &salt, &kh))
+        })
+        .collect();
+    with_state(|s| {
+        for (side, salt, c) in &made {
+            s.tickets.push(TicketSecret {
+                market: market.to_string(),
+                commitment: hex::encode(c),
+                side: *side,
+                salt: *salt,
+                sk: None,
+                vk: None,
+                key_hash: Some(house.key_hash.clone()),
+                destination: None,
+                payout: None,
+                payout_keypair: None,
+                claim_sig: None,
+            })
+        }
+    });
+    let funding = destination(&r, &s, &relayer.pubkey());
+    let mut last = None;
+    // Four bets fit one transaction with room to spare (each adds its ticket account).
+    for chunk in made.chunks(4) {
+        let mut ixs = vec![spl_token::instruction::mint_to(&spl_token::id(), &mint, &funding, &operator.pubkey(), &[], m.ticket_amount * chunk.len() as u64).unwrap()];
+        ixs.extend(chunk.iter().map(|(_, _, c)| mk::bet_direct_ix(&relayer.pubkey(), market, &mint, c, &funding, &relayer.pubkey())));
+        last = Some(land(&r, &format!("house seeds ({} tickets)", chunk.len()), &ixs, &relayer, &[&operator]));
+    }
+    with_state(|s| {
+        if let Some(e) = s.markets.iter_mut().find(|e| e.market == market.to_string()) {
+            e.seeds = Some(e.seeds.unwrap_or(0) + n);
+        }
+    });
+    println!("{}", serde_json::json!({"market": market.to_string(), "seed_per_side": n, "tickets": made.len(), "signature": last.map(|s| s.to_string())}));
 }
 
 /// One sealed bet: open the ticket, prove on this machine (bound to the
@@ -646,7 +1057,7 @@ fn rand_bytes() -> [u8; 32] {
     b
 }
 
-fn resolve(market: &Pubkey, outcome: u8, price_close: Option<f64>) {
+fn resolve(market: &Pubkey, outcome: u8, price_close: Option<f64>, close_obs_ts: Option<i64>) {
     let r = rpc();
     let s = load();
     let relayer = key(&s.relayer);
@@ -659,13 +1070,29 @@ fn resolve(market: &Pubkey, outcome: u8, price_close: Option<f64>) {
         if let Some(e) = s.markets.iter_mut().find(|e| e.market == market.to_string()) {
             e.resolve_sig = Some(tx.to_string());
             e.price_close = price_close.or(e.price_close);
+            e.close_obs_ts = close_obs_ts.or(e.close_obs_ts);
         }
     });
     println!("{tx}");
 }
 
+/// A ticket this machine can sign for: with its own FN-DSA-512 key, or a house
+/// seed (recorded with the house key's hash and no key of its own).
+fn is_mine(s: &State, t: &TicketSecret) -> bool {
+    t.is_v2() || s.house.as_ref().is_some_and(|h| t.sk.is_none() && t.key_hash.as_deref() == Some(h.key_hash.as_str()))
+}
+/// The (signing, verifying) key behind such a ticket.
+fn ticket_keys(s: &State, t: &TicketSecret) -> (Vec<u8>, Vec<u8>) {
+    let (sk, vk) = match (&t.sk, &t.vk, &s.house) {
+        (Some(sk), Some(vk), _) => (sk, vk),
+        (_, _, Some(h)) => (&h.sk, &h.vk),
+        _ => die("no key for this ticket on this machine"),
+    };
+    (hex::decode(sk).expect("signing key hex"), hex::decode(vk).expect("verifying key hex"))
+}
 fn my_tickets<'a>(s: &'a State, market: &Pubkey) -> Vec<(usize, &'a TicketSecret)> {
-    s.tickets.iter().enumerate().filter(|(_, t)| t.market == market.to_string() && t.is_v2()).collect()
+    let market = market.to_string();
+    s.tickets.iter().enumerate().filter(|(_, t)| t.market == market && is_mine(s, t)).collect()
 }
 /// `--ticket <C hex prefix>` narrows reveal/claim to one ticket.
 fn picked<'a>(s: &'a State, market: &Pubkey, only: &Option<String>) -> Vec<(usize, &'a TicketSecret)> {
@@ -739,10 +1166,25 @@ fn destination(r: &Rpc, s: &State, owner: &Pubkey) -> Pubkey {
     ata
 }
 
-/// The bettor's FN-DSA-512 key goes on chain (one transaction) the first time it is paid.
+/// The bettor's FN-DSA-512 key goes on chain (one transaction) the first time it is paid,
+/// and never again: a device, or the house, reuses one key across bets. A failed read is
+/// retried, not taken for "missing": registering a key that exists would fail the payout.
 fn ensure_bettor_key(r: &Rpc, relayer: &Keypair, vk: &[u8]) {
-    if r.client.get_account(&mk::bettor_key_address(&mk::key_hash(vk))).is_err() {
-        land(r, "register bettor FN-DSA-512 key", &[mk::register_bettor_key_ix(&relayer.pubkey(), vk)], relayer, &[]);
+    let addr = mk::bettor_key_address(&mk::key_hash(vk));
+    let mut read = r.exists(&addr);
+    for _ in 0..3 {
+        if read.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        read = r.exists(&addr);
+    }
+    match read {
+        Ok(true) => {}
+        Ok(false) => {
+            land(r, "register bettor FN-DSA-512 key", &[mk::register_bettor_key_ix(&relayer.pubkey(), vk)], relayer, &[]);
+        }
+        Err(e) => die(&format!("cannot read the bettor key account: {e}")),
     }
 }
 
@@ -791,8 +1233,7 @@ fn pay_local(market: &Pubkey, refund: bool, only: Option<String>, to: Option<Pub
         };
         let owner = to.unwrap_or_else(|| new_key(&format!("payout-{}", &t.commitment[..12])).0.pubkey());
         let dest = destination(&r, &s, &owner);
-        let sk = hex::decode(t.sk.as_ref().unwrap()).unwrap();
-        let vk = hex::decode(t.vk.as_ref().unwrap()).unwrap();
+        let (sk, vk) = ticket_keys(&s, &t);
         let sig = mk::falcon_sign_payout(&sk, market, &c, &dest).expect("sign payout");
         ensure_bettor_key(&r, &relayer, &vk);
         let label = format!("{} ticket {} (FN-DSA-512 verified on chain)", if refund { "refund" } else { "claim" }, &t.commitment[..12]);
@@ -869,9 +1310,10 @@ fn status(market: &Pubkey, json: bool, public: bool) {
             })
             .collect()
     });
-    let st = mk::status(market, &m, &e.question, e.resolve_sig.clone(), (e.price_open, e.price_close), now(), mine);
+    let t = now();
+    let st = mk::status(market, &m, &e.question, e.resolve_sig.clone(), (e.price_open, e.price_close), t, mine);
     if json {
-        println!("{}", serde_json::to_string_pretty(&st).unwrap());
+        println!("{}", serde_json::to_string_pretty(&public_view(&st, e, t)).unwrap());
     } else {
         let mut view: BTreeMap<&str, String> = BTreeMap::new();
         view.insert("phase", st.phase.clone());
@@ -883,30 +1325,127 @@ fn status(market: &Pubkey, json: bool, public: bool) {
     }
 }
 
+/// Where a market is in its life, for the app. `phase` is the chain's: 0 open, 1 resolved, 2 swept.
+/// "open": bets land. "live": locked, the outcome not signed yet. "opening": resolved, winners
+/// reveal. "settled": claims are paying or paid. "void": never resolved, tickets refund.
+fn stage(phase: u8, now: i64, lock_ts: i64, resolve_deadline_ts: i64, reveal_end_ts: i64) -> &'static str {
+    match phase {
+        0 if now < lock_ts => "open",
+        0 if now > resolve_deadline_ts => "void",
+        0 => "live",
+        1 if now < reveal_end_ts => "opening",
+        _ => "settled",
+    }
+}
+
+/// The chain's view plus what only this machine knows: the asset, the round's
+/// times, when each price was observed, the house seeds, and the stage at `t`.
+fn public_view(st: &mk::Status, e: &MarketEntry, t: i64) -> serde_json::Value {
+    let phase = match st.phase.as_str() {
+        "resolved" => 1,
+        "swept" => 2,
+        _ => 0,
+    };
+    let mut v = serde_json::to_value(st).unwrap();
+    v["asset"] = e.asset().into();
+    v["round_secs"] = e.round_secs.into();
+    v["lock_ts"] = st.close_ts.into();
+    v["end_ts"] = (st.close_ts + e.round_secs.unwrap_or(0)).into();
+    v["stage"] = stage(phase, t, st.close_ts, st.resolve_deadline_ts, st.reveal_end_ts.unwrap_or(i64::MAX)).into();
+    v["seed_per_side"] = e.seeds.unwrap_or(0).into();
+    v["open_obs_ts"] = e.open_obs_ts.into();
+    v["close_obs_ts"] = e.close_obs_ts.into();
+    v
+}
+
+/// A swept market from the numbers kept when the oracle saw it swept.
+fn final_status(e: &MarketEntry, f: &Final) -> mk::Status {
+    mk::Status {
+        market: e.market.clone(),
+        question: e.question.clone(),
+        phase: "swept".into(),
+        close_ts: f.close_ts,
+        resolve_deadline_ts: f.resolve_deadline_ts,
+        reveal_end_ts: Some(f.reveal_end_ts),
+        ticket_amount: f.ticket_amount,
+        pot: f.pot,
+        sealed_count: f.sealed_count,
+        outcome: Some(mk::side_name(f.outcome).into()),
+        resolve_sig: e.resolve_sig.clone(),
+        winners: f.winners,
+        share: f.share,
+        price_open: e.price_open,
+        price_close: e.price_close,
+        my_tickets: None,
+    }
+}
+
+/// Going by its own clock, could this market still change on chain at `t`? A market
+/// the oracle saw swept carries `fin` and never changes again.
+fn may_be_unfinished(e: &MarketEntry, t: i64) -> bool {
+    let Some(end) = e.end() else { return false };
+    let deadline = if e.round_secs.is_some() { ROUND_DEADLINE_SECS } else { ORACLE_DEADLINE_MIN * 60 };
+    e.fin.is_none() && t <= end + deadline + e.reveal_secs.unwrap_or(ORACLE_WINDOW_MIN * 60)
+}
+
+/// The accounts of `keys` as markets of this program version, in order (one RPC per 100).
+fn market_states(r: &Rpc, keys: &[Pubkey]) -> Result<Vec<Option<MarketState>>, String> {
+    let mut out = Vec::with_capacity(keys.len());
+    for chunk in keys.chunks(100) {
+        let accts = r.client.get_multiple_accounts(chunk).map_err(|e| e.to_string())?;
+        out.extend(accts.into_iter().map(|a| a.filter(|a| a.owner == mk::MARKET_ID).and_then(|a| MarketState::parse(&a.data))));
+    }
+    Ok(out)
+}
+
+/// The `n` first of each asset among entries already sorted newest first.
+fn first_per_asset<T>(items: Vec<T>, n: usize, asset: impl Fn(&T) -> String, counts: impl Fn(&T) -> bool) -> Vec<T> {
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    items
+        .into_iter()
+        .filter(|x| {
+            if !counts(x) {
+                return true;
+            }
+            let k = seen.entry(asset(x)).or_default();
+            *k += 1;
+            *k <= n
+        })
+        .collect()
+}
+
 /// Every market made here that belongs to this program version, newest close
-/// first, in the public view (no side of any ticket). One RPC round trip.
-fn markets() {
+/// first, in the public view (no side of any ticket). One RPC round trip per 100
+/// markets not yet swept. `--recent N` keeps the list (and the read) short: the
+/// markets still running, and the N last finished (settled or void) of each asset.
+fn markets(recent: Option<usize>) {
     let r = rpc();
     let s = load();
-    let keys: Vec<Pubkey> = s.markets.iter().map(|e| pkey(&e.market)).collect();
-    let mut out = vec![];
-    for (chunk_keys, chunk) in keys.chunks(100).zip(s.markets.chunks(100)) {
-        let accts = r.client.get_multiple_accounts(chunk_keys).unwrap_or_else(|e| die(&format!("rpc: {e}")));
-        for ((k, e), a) in chunk_keys.iter().zip(chunk).zip(accts) {
-            let Some(a) = a.filter(|a| a.owner == mk::MARKET_ID) else { continue };
-            let Some(m) = MarketState::parse(&a.data) else { continue };
-            out.push((mk::status(k, &m, &e.question, e.resolve_sig.clone(), (e.price_open, e.price_close), now(), None), e.asset()));
-        }
+    let t = now();
+    let mut wanted: Vec<&MarketEntry> = s.markets.iter().collect();
+    wanted.sort_by_key(|e| std::cmp::Reverse(e.close_ts.unwrap_or(0)));
+    if let Some(n) = recent {
+        wanted = first_per_asset(wanted, n, |e| e.asset().to_string(), |e| !may_be_unfinished(e, t));
     }
-    out.sort_by_key(|(st, _)| std::cmp::Reverse(st.close_ts));
-    let out: Vec<serde_json::Value> = out
-        .into_iter()
-        .map(|(st, asset)| {
-            let mut v = serde_json::to_value(st).unwrap();
-            v["asset"] = asset.into();
-            v
+    let to_read: Vec<&MarketEntry> = wanted.iter().copied().filter(|e| e.fin.is_none()).collect();
+    let keys: Vec<Pubkey> = to_read.iter().map(|e| pkey(&e.market)).collect();
+    let read = market_states(&r, &keys).unwrap_or_else(|e| die(&format!("rpc: {e}")));
+    let chain: HashMap<&str, MarketState> = to_read.iter().zip(read).filter_map(|(e, m)| Some((e.market.as_str(), m?))).collect();
+    let mut out: Vec<serde_json::Value> = wanted
+        .iter()
+        .filter_map(|e| {
+            let st = match (&e.fin, chain.get(e.market.as_str())) {
+                (Some(f), _) => final_status(e, f),
+                (None, Some(m)) => mk::status(&pkey(&e.market), m, &e.question, e.resolve_sig.clone(), (e.price_open, e.price_close), t, None),
+                (None, None) => return None,
+            };
+            Some(public_view(&st, e, t))
         })
         .collect();
+    out.sort_by_key(|v| std::cmp::Reverse(v["close_ts"].as_i64().unwrap_or(0)));
+    if let Some(n) = recent {
+        out = first_per_asset(out, n, |v| v["asset"].as_str().unwrap_or("").to_string(), |v| matches!(v["stage"].as_str(), Some("settled" | "void")));
+    }
     println!("{}", serde_json::to_string(&out).unwrap());
 }
 
@@ -943,6 +1482,10 @@ fn tickets(market: &Pubkey) {
         ..Default::default()
     };
     let accounts = r.client.get_program_accounts_with_config(&mk::MARKET_ID, cfg).unwrap_or_else(|e| die(&format!("ticket accounts: {e}")));
+    // The house says which tickets are its seeds; their sides stay sealed like any other.
+    let s = load();
+    let market_str = market.to_string();
+    let seeds: HashSet<&str> = s.tickets.iter().filter(|t| t.market == market_str && !t.is_v2() && is_mine(&s, t)).map(|t| t.commitment.as_str()).collect();
     let cache_path = dir().join("ticket-times.json");
     let mut cache: BTreeMap<String, serde_json::Value> =
         std::fs::read_to_string(&cache_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -962,8 +1505,10 @@ fn tickets(market: &Pubkey) {
             }
         }
         let c = cache.get(&k);
+        let commitment = hex::encode(t.commitment);
         out.push(serde_json::json!({
-            "commitment": hex::encode(t.commitment),
+            "house": seeds.contains(commitment.as_str()),
+            "commitment": commitment,
             "state": mk::TICKET_STATES.get(t.state as usize).copied().unwrap_or("unknown"),
             "side": null,
             "slot": c.map(|c| c["slot"].clone()),
@@ -977,6 +1522,290 @@ fn tickets(market: &Pubkey) {
     out.sort_by_key(|v| std::cmp::Reverse(v["slot"].as_u64().unwrap_or(0)));
     out.truncate(200);
     println!("{}", serde_json::Value::Array(out));
+}
+
+// ---- playing from a wallet ------------------------------------------------------
+
+/// A wallet's token account of the pool mint as the game sees it.
+struct PlayAccount {
+    token_account: Pubkey,
+    exists: bool,
+    balance: u64,
+    /// How much of the balance the relayer may still move: the wallet's approval.
+    allowance: u64,
+}
+
+fn play_account(r: &Rpc, s: &State, owner: &Pubkey) -> PlayAccount {
+    let token_account = v2::ata(owner, &pkey(&s.mint));
+    let relayer = key(&s.relayer).pubkey();
+    match r.account(&token_account).unwrap_or_else(|e| die(&format!("rpc: {e}"))) {
+        Some(a) if a.owner == spl_token::id() => {
+            let ta = spl_token::state::Account::unpack(&a.data).unwrap_or_else(|_| die("the wallet's play account is not a token account"));
+            let allowance = if ta.delegate == COption::Some(relayer) { ta.delegated_amount } else { 0 };
+            PlayAccount { token_account, exists: true, balance: ta.amount, allowance }
+        }
+        Some(_) => die("the wallet's play account is not a token account"),
+        None => PlayAccount { token_account, exists: false, balance: 0, allowance: 0 },
+    }
+}
+
+/// What one ticket costs: the pool's note less its fee (the program's `read_pool`).
+fn ticket_amount(r: &Rpc, s: &State) -> u64 {
+    let p = r.pool(&pkey(&s.pool)).unwrap_or_else(|e| die(&format!("pool: {e}")));
+    p.note_amount - p.fee()
+}
+
+/// Nothing left to set up: the account exists, holds two tickets or more, and the
+/// relayer's allowance is not running out.
+fn play_ready(a: &PlayAccount, ticket: u64) -> bool {
+    a.exists && a.balance >= 2 * ticket && a.allowance >= PLAY_MIN_ALLOWANCE
+}
+
+fn play_json(a: &PlayAccount, ticket: u64) -> serde_json::Value {
+    serde_json::json!({
+        "token_account": a.token_account.to_string(), "exists": a.exists, "balance": a.balance,
+        "allowance": a.allowance, "ready": play_ready(a, ticket),
+    })
+}
+
+fn play_balance(owner: &Pubkey) {
+    let r = rpc();
+    let s = load();
+    println!("{}", play_json(&play_account(&r, &s, owner), ticket_amount(&r, &s)));
+}
+
+fn tx_from_b64(b64: &str) -> Transaction {
+    use base64::Engine;
+    let wire = base64::engine::general_purpose::STANDARD.decode(b64.trim()).unwrap_or_else(|_| die("tx must be base64"));
+    let tx: Transaction = bincode::deserialize(&wire).unwrap_or_else(|_| die("tx is not a transaction"));
+    let n = tx.message.header.num_required_signatures as usize;
+    if n == 0 || tx.signatures.len() != n || tx.message.account_keys.len() < n {
+        die("tx is not a transaction");
+    }
+    tx
+}
+fn tx_to_b64(tx: &Transaction) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bincode::serialize(tx).expect("serialize transaction"))
+}
+/// Puts `k`'s signature in its slot, if it is one of the transaction's signers.
+fn sign_slot(tx: &mut Transaction, k: &Keypair) -> bool {
+    let n = tx.message.header.num_required_signatures as usize;
+    let Some(i) = tx.message.account_keys[..n].iter().position(|a| *a == k.pubkey()) else { return false };
+    tx.signatures[i] = k.sign_message(&tx.message.serialize());
+    true
+}
+
+/// Everything a wallet needs to bet from its own token account, in one legacy
+/// transaction the relayer pays for:
+/// - its token account of the pool mint, if it has none;
+/// - play dollars up to PLAY_GRANT_TO when it holds under two tickets (the operator mints);
+/// - its approval of the relayer for PLAY_APPROVE, when the allowance is under
+///   PLAY_MIN_ALLOWANCE. Only this needs the wallet's signature.
+/// With no approval to give, the rest is landed here and the wallet signs nothing.
+/// Otherwise the transaction comes back signed by the relayer (and the operator)
+/// for the wallet to sign and return through `play-submit`.
+/// `grant` says what the transaction does: {mint, approve}, in base units.
+fn play_start(owner: &Pubkey) {
+    let r = rpc();
+    let s = load();
+    let (relayer, operator) = (key(&s.relayer), key(&s.operator));
+    let mint = pkey(&s.mint);
+    let ticket = ticket_amount(&r, &s);
+    let a = play_account(&r, &s, owner);
+    let to_mint = if a.balance < 2 * ticket { PLAY_GRANT_TO.saturating_sub(a.balance) } else { 0 };
+    let to_approve = if a.allowance < PLAY_MIN_ALLOWANCE { PLAY_APPROVE } else { 0 };
+    let mut ixs = vec![];
+    if !a.exists {
+        ixs.push(v2::create_ata_ix(&relayer.pubkey(), owner, &mint));
+    }
+    if to_mint > 0 {
+        ixs.push(spl_token::instruction::mint_to(&spl_token::id(), &mint, &a.token_account, &operator.pubkey(), &[], to_mint).unwrap());
+    }
+    if to_approve > 0 {
+        ixs.push(spl_token::instruction::approve(&spl_token::id(), &a.token_account, &relayer.pubkey(), owner, &[], to_approve).unwrap());
+    }
+    let grant = serde_json::json!({"mint": to_mint, "approve": to_approve});
+    let mut out = play_json(&a, ticket);
+    out["grant"] = grant;
+    if to_approve == 0 {
+        if !ixs.is_empty() {
+            let extra: Vec<&Keypair> = if to_mint > 0 { vec![&operator] } else { vec![] };
+            land(&r, "play dollars for the wallet", &ixs, &relayer, &extra);
+            let after = play_account(&r, &s, owner);
+            let grant = out["grant"].take();
+            out = play_json(&after, ticket);
+            out["grant"] = grant;
+        }
+        out["ready"] = true.into();
+        println!("{out}");
+        return;
+    }
+    let bh = r.client.get_latest_blockhash().unwrap_or_else(|e| die(&format!("rpc: {e}")));
+    let mut tx = Transaction::new_with_payer(&ixs, Some(&relayer.pubkey()));
+    tx.message.recent_blockhash = bh;
+    sign_slot(&mut tx, &relayer);
+    if to_mint > 0 {
+        sign_slot(&mut tx, &operator);
+    }
+    out["ready"] = false.into();
+    out["tx"] = tx_to_b64(&tx).into();
+    println!("{out}");
+}
+
+/// A transfer of the owner's play dollars to `to`'s token account, as one legacy
+/// transaction for the wallet to sign: the relayer pays the fee and, if `to` has no
+/// token account of the pool mint yet, for making it. The authority of the transfer
+/// is the owner, never the relayer's allowance: without the wallet's signature this
+/// moves nothing. It goes out through `play-submit`, like `play-start`'s.
+fn play_transfer(owner: &Pubkey, to: &Pubkey, amount: u64) {
+    let r = rpc();
+    let s = load();
+    let relayer = key(&s.relayer);
+    let mint = pkey(&s.mint);
+    if amount == 0 {
+        die("the amount must be more than zero");
+    }
+    if to == owner {
+        die("that wallet already holds these play dollars");
+    }
+    let rpc_err = |e: String| -> ! { die(&format!("rpc: {e}")) };
+    // A token account given as the wallet would get an account of its own that nobody can spend from.
+    if r.account(to).unwrap_or_else(|e| rpc_err(e)).is_some_and(|a| a.owner == spl_token::id()) {
+        die("the destination must be a wallet address, not a token account");
+    }
+    let from = play_account(&r, &s, owner);
+    if from.balance < amount {
+        die("You do not have that many play dollars");
+    }
+    let decimals = match r.account(&mint).unwrap_or_else(|e| rpc_err(e)).map(|a| spl_token::state::Mint::unpack(&a.data)) {
+        Some(Ok(m)) => m.decimals,
+        _ => die("the pool mint is not a token mint"),
+    };
+    let to_account = v2::ata(to, &mint);
+    let creates_account = !r.exists(&to_account).unwrap_or_else(|e| rpc_err(e));
+    let mut ixs = vec![];
+    if creates_account {
+        ixs.push(v2::create_ata_ix(&relayer.pubkey(), to, &mint));
+    }
+    ixs.push(spl_token::instruction::transfer_checked(&spl_token::id(), &from.token_account, &mint, &to_account, owner, &[], amount, decimals).unwrap());
+    let bh = r.client.get_latest_blockhash().unwrap_or_else(|e| die(&format!("rpc: {e}")));
+    let mut tx = Transaction::new_with_payer(&ixs, Some(&relayer.pubkey()));
+    tx.message.recent_blockhash = bh;
+    sign_slot(&mut tx, &relayer);
+    println!(
+        "{}",
+        serde_json::json!({
+            "tx": tx_to_b64(&tx), "token_account": from.token_account.to_string(), "to_account": to_account.to_string(),
+            "amount": amount, "balance": from.balance, "creates_account": creates_account,
+        })
+    );
+}
+
+/// Send an already signed transaction and wait for it. It cannot be signed again
+/// with a fresh blockhash, so through a rate limit the same bytes are resent until
+/// it lands or the blockhash it carries expires.
+fn land_signed(r: &Rpc, tx: &Transaction) -> Result<Signature, String> {
+    let sig = tx.signatures[0];
+    let mut last = String::from("not sent");
+    for attempt in 0..8u64 {
+        match r.client.send_and_confirm_transaction(tx) {
+            Ok(sig) => return Ok(sig),
+            Err(e) => {
+                last = e.to_string();
+                if let Ok(Some(status)) = r.client.get_signature_status(&sig) {
+                    return status.map(|_| sig).map_err(|err| format!("{err}: {last}"));
+                }
+                if last.contains("Blockhash not found") || last.contains("block height exceeded") {
+                    return Err("this transaction expired before it was sent; start again".into());
+                }
+                let transient = ["429", "Too Many", "timed out", "unable to confirm", "error sending request"].iter().any(|m| last.contains(m));
+                if !transient {
+                    return Err(last);
+                }
+                std::thread::sleep(Duration::from_millis(1500 * (attempt + 1)));
+            }
+        }
+    }
+    Err(last)
+}
+
+/// Sends a `play-start` transaction once the wallet signed it. Every signature must
+/// be there and valid. `--cosign` puts the relayer's and the operator's back first,
+/// for a wallet that returns only its own: the node passes it only for a message it
+/// issued itself, so nothing is signed here that `play-start` did not build.
+fn play_submit(tx_b64: &str, owner: Option<Pubkey>, cosign: bool) {
+    let mut tx = tx_from_b64(tx_b64);
+    let r = rpc();
+    let s = load();
+    if cosign {
+        for k in [key(&s.relayer), key(&s.operator)] {
+            sign_slot(&mut tx, &k);
+        }
+    }
+    if tx.signatures.iter().any(|g| *g == Signature::default()) {
+        die("the wallet has not signed this transaction");
+    }
+    if tx.verify().is_err() {
+        die("a signature does not match this transaction");
+    }
+    let sig = land_signed(&r, &tx).unwrap_or_else(|e| die(&format!("play-submit: {}", v2::explain(e.lines().next().unwrap_or("")))));
+    let mut out = match owner {
+        Some(owner) => play_json(&play_account(&r, &s, &owner), ticket_amount(&r, &s)),
+        None => serde_json::json!({}),
+    };
+    out["signature"] = sig.to_string().into();
+    println!("{out}");
+}
+
+/// Test helper: what a wallet does to a `play-start` transaction.
+fn play_sign(keypair: &str, tx_b64: &str) {
+    let mut tx = tx_from_b64(tx_b64);
+    if !sign_slot(&mut tx, &key(keypair)) {
+        die("this keypair is not a signer of the transaction");
+    }
+    println!("{}", tx_to_b64(&tx));
+}
+
+/// Test helper: what a browser makes for one bet, kept nowhere. A fresh FN-DSA-512
+/// key, a salt, the commitment to bet with, and the payout to `owner`'s token
+/// account already signed: the auto-collect bundle before it is timelocked.
+fn play_ticket(market: &Pubkey, side: u8, owner: &Pubkey, key_file: Option<String>) {
+    // `--key`: the device's one key, made on first use and kept in that file (a
+    // browser keeps one key for all its bets, as the house does).
+    let (sk, vk) = match key_file {
+        None => mk::falcon_keygen(),
+        Some(f) => match std::fs::read_to_string(&f) {
+            Ok(text) => {
+                let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|_| die("--key: not a key file"));
+                let part = |k: &str| v[k].as_str().and_then(|h| hex::decode(h).ok()).unwrap_or_else(|| die("--key: not a key file"));
+                (part("sk"), part("vk"))
+            }
+            Err(_) => {
+                let (sk, vk) = mk::falcon_keygen();
+                let text = serde_json::json!({"sk": hex::encode(&sk), "vk": hex::encode(&vk)}).to_string();
+                std::fs::write(&f, text).unwrap_or_else(|e| die(&format!("--key: {e}")));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600));
+                }
+                (sk, vk)
+            }
+        },
+    };
+    let kh = mk::key_hash(&vk);
+    let salt = rand_bytes();
+    let c = mk::commitment(market, side, &salt, &kh);
+    let destination = v2::ata(owner, &pkey(&load().mint));
+    let sig = mk::falcon_sign_payout(&sk, market, &c, &destination).unwrap_or_else(|e| die(&e));
+    println!(
+        "{}",
+        serde_json::json!({
+            "v": 1, "commitment": hex::encode(c), "market": market.to_string(), "side": side, "salt": hex::encode(salt),
+            "key_hash": hex::encode(kh), "vk": hex::encode(&vk), "destination": destination.to_string(), "sig": hex::encode(&sig),
+        })
+    );
 }
 
 /// A/USD now, from the oracle's own source chain.
@@ -1001,12 +1830,10 @@ fn coingecko_key() -> Option<String> {
     std::fs::read_to_string(dir().join("coingecko.key")).ok().map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
-/// A/USD points between `from` and `to` (at most two hours), CoinGecko Pro
-/// when its key is on this machine, the public API otherwise.
-fn price_history(asset: &str, from: i64, to: i64) {
-    if from >= to || to - from > 7200 || from <= 0 {
-        die("need 0 < from < to and a window of at most 7200 s");
-    }
+/// A/USD points between `from` and `to`, CoinGecko Pro when its key is on this
+/// machine, the public API otherwise. Under a day back, CoinGecko gives one point
+/// every five minutes.
+fn history_points(asset: &str, from: i64, to: i64) -> Result<(Vec<(i64, f64)>, &'static str), String> {
     let (_, cg_id, _) = asset_info(asset);
     let http = http_client(15);
     let pro_key = coingecko_key();
@@ -1015,31 +1842,46 @@ fn price_history(asset: &str, from: i64, to: i64) {
         Some(k) => (http.get(format!("https://pro-api.coingecko.com/api/v3/{path}")).header("x-cg-pro-api-key", k), "coingecko-pro"),
         None => (http.get(format!("https://api.coingecko.com/api/v3/{path}")), "coingecko"),
     };
-    let v: serde_json::Value = req
-        .send()
-        .and_then(|r| r.error_for_status())
-        .and_then(|r| r.json())
-        .unwrap_or_else(|e| die(&format!("price history: {}", e.without_url())));
-    let points: Vec<serde_json::Value> = v["prices"]
+    let v: serde_json::Value =
+        req.send().and_then(|r| r.error_for_status()).and_then(|r| r.json()).map_err(|e| e.without_url().to_string())?;
+    let points = v["prices"]
         .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| Some(serde_json::json!([p[0].as_f64()? as i64 / 1000, p[1].as_f64()?])))
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|p| Some((p[0].as_f64()? as i64 / 1000, p[1].as_f64()?))).collect())
         .unwrap_or_default();
+    Ok((points, source))
+}
+
+/// `vsm price-history`: at most two hours of points, as JSON.
+fn price_history(asset: &str, from: i64, to: i64) {
+    if from >= to || to - from > 7200 || from <= 0 {
+        die("need 0 < from < to and a window of at most 7200 s");
+    }
+    let (points, source) = history_points(asset, from, to).unwrap_or_else(|e| die(&format!("price history: {e}")));
     println!("{}", serde_json::json!({"asset": asset, "points": points, "source": source}));
 }
 
-// ---- the hourly oracle ---------------------------------------------------------
+/// The point nearest to `ts`, if one lies within `max_gap` seconds of it: (price, its time).
+fn nearest(points: &[(i64, f64)], ts: i64, max_gap: i64) -> Option<(f64, i64)> {
+    points.iter().min_by_key(|(t, _)| (t - ts).abs()).filter(|(t, _)| (t - ts).abs() <= max_gap).map(|(t, p)| (*p, *t))
+}
 
-/// USD spot for every listed asset in one CoinGecko call (Pro when the key is
-/// on this machine), falling back to Binance's USDT pairs when CoinGecko fails.
-/// Never fails silently: an asset missing from both sources is left out.
-fn usd_prices() -> Result<(Vec<(&'static str, f64)>, &'static str), String> {
+// ---- prices ---------------------------------------------------------------------
+
+/// USD spot for every listed asset in one CoinGecko call (Pro when the key is on
+/// this machine). `full`: every digit, and the time CoinGecko last updated each
+/// price (what a round settles on); otherwise two decimals and no time. When
+/// CoinGecko fails and `fallback` allows it, Binance's USDT pairs stand in; a
+/// Binance price carries no time of its own. Never fails silently: an asset
+/// missing from both sources is left out.
+#[allow(clippy::type_complexity)]
+fn spot(full: bool, fallback: bool) -> Result<(Vec<(&'static str, f64, Option<i64>)>, &'static str), String> {
     let http = http_client(10);
     let ids = ASSETS.iter().map(|a| a.1).collect::<Vec<_>>().join(",");
-    let url = format!("simple/price?ids={ids}&vs_currencies=usd&precision=2");
+    let url = if full {
+        format!("simple/price?ids={ids}&vs_currencies=usd&precision=full&include_last_updated_at=true")
+    } else {
+        format!("simple/price?ids={ids}&vs_currencies=usd&precision=2")
+    };
     let pro_key = coingecko_key();
     let cg = match &pro_key {
         Some(k) => http.get(format!("https://pro-api.coingecko.com/api/v3/{url}")).header("x-cg-pro-api-key", k),
@@ -1051,10 +1893,20 @@ fn usd_prices() -> Result<(Vec<(&'static str, f64)>, &'static str), String> {
     .map_err(|e| e.without_url().to_string());
     let source = if pro_key.is_some() { "coingecko-pro" } else { "coingecko" };
     if let Ok(v) = &cg {
-        let px: Vec<(&str, f64)> = ASSETS.iter().filter_map(|(sym, id, _)| Some((*sym, v[*id]["usd"].as_f64()?))).collect();
+        let px: Vec<(&str, f64, Option<i64>)> = ASSETS
+            .iter()
+            .filter_map(|(sym, id, _)| {
+                let at = v[*id]["last_updated_at"].as_i64();
+                (!full || at.is_some()).then_some((*sym, v[*id]["usd"].as_f64()?, at))
+            })
+            .collect();
         if px.len() == ASSETS.len() {
             return Ok((px, source));
         }
+    }
+    let cg_err = cg.err().unwrap_or_else(|| "incomplete".into());
+    if !fallback {
+        return Err(format!("coingecko: {cg_err}"));
     }
     let mut px = vec![];
     let mut errs = vec![];
@@ -1066,16 +1918,38 @@ fn usd_prices() -> Result<(Vec<(&'static str, f64)>, &'static str), String> {
             .and_then(|r| r.json::<serde_json::Value>())
         {
             Ok(v) => match v["price"].as_str().and_then(|p| p.parse::<f64>().ok()) {
-                Some(p) => px.push((sym, p)),
+                Some(p) => px.push((sym, p, None)),
                 None => errs.push(format!("{sym}: no price")),
             },
             Err(e) => errs.push(format!("{sym}: {}", e.without_url())),
         }
     }
     if px.is_empty() {
-        return Err(format!("coingecko: {}; binance: {}", cg.err().unwrap_or_else(|| "incomplete".into()), errs.join(", ")));
+        return Err(format!("coingecko: {cg_err}; binance: {}", errs.join(", ")));
     }
     Ok((px, "binance"))
+}
+
+/// Two-decimal spot, what `vsm price` and the hourly markets use.
+fn usd_prices() -> Result<(Vec<(&'static str, f64)>, &'static str), String> {
+    spot(false, true).map(|(px, source)| (px.into_iter().map(|(a, p, _)| (a, p)).collect(), source))
+}
+
+/// One reading of an asset's USD price. `ts` is when the source says it last
+/// updated it; a stand-in price (`primary` false) has only the time it was fetched.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Obs {
+    usd: f64,
+    ts: i64,
+    primary: bool,
+}
+
+/// Full-precision readings with their times, what the rounds settle on.
+#[allow(clippy::type_complexity)]
+fn usd_observations(fallback: bool) -> Result<(Vec<(&'static str, Obs)>, &'static str), String> {
+    let t = now();
+    spot(true, fallback)
+        .map(|(px, source)| (px.into_iter().map(|(a, usd, at)| (a, Obs { usd, ts: at.unwrap_or(t), primary: at.is_some() })).collect(), source))
 }
 
 /// "Dec 7, 2026 21:00" for a unix time, UTC (days-from-civil, Hinnant).
@@ -1092,12 +1966,6 @@ fn utc_label(ts: i64) -> String {
     let y = yoe + era * 400 + i64::from(mo <= 2);
     const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     format!("{} {d}, {y} {:02}:{:02}", M[(mo - 1) as usize], secs / 3600, secs % 3600 / 60)
-}
-
-fn oracle_question(asset: &str, p: f64, close_ts: i64) -> String {
-    let label = utc_label(close_ts);
-    let (date, time) = label.rsplit_once(' ').unwrap();
-    format!("Will {asset}/USD be above ${p:.2} at {time} UTC on {date}?")
 }
 
 fn log_oracle(v: serde_json::Value) {
@@ -1122,121 +1990,732 @@ fn sub(args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// The next top of the hour at least ORACLE_MIN_OPEN_SECS away.
-fn next_close(t: i64) -> i64 {
-    let next = (t / 3600 + 1) * 3600;
-    if next - t < ORACLE_MIN_OPEN_SECS {
-        next + 3600
-    } else {
-        next
+// ---- the oracle: rounds ---------------------------------------------------------
+
+/// The next two lock times after `t`: multiples of `round`, strictly ahead.
+fn next_locks(t: i64, round: i64) -> [i64; 2] {
+    let next = (t.div_euclid(round) + 1) * round;
+    [next, next + round]
+}
+
+/// The lock times a market should still be opened for at `t`: the next two, each
+/// only while bets have ROUND_MIN_OPEN_SECS left to land.
+fn locks_to_open(t: i64, round: i64) -> Vec<i64> {
+    next_locks(t, round).into_iter().filter(|lock| lock - t >= ROUND_MIN_OPEN_SECS).collect()
+}
+
+/// On demand: the lock times that should have a market at `t`, soonest first. `rounds`
+/// are the (lock, end) of every round not over yet. Without demand nothing is opened.
+/// Idle, one round is: it locks at `start` (a warm-up from now, chosen by the caller).
+/// From then on two rounds are kept ahead, each locking when the one before it ends.
+/// If all that is left is a round already playing with less than `warmup` to go, the
+/// next one would lock too soon to be picked: the chain starts again at `start`.
+fn demand_locks(t: i64, demand: bool, warmup: i64, start: i64, rounds: &[(i64, i64)]) -> Vec<i64> {
+    if !demand {
+        return vec![];
+    }
+    let mut ahead: Vec<i64> = rounds.iter().filter(|(lock, end)| *lock > t && *end > t).map(|(lock, _)| *lock).collect();
+    ahead.sort_unstable();
+    ahead.dedup();
+    if ahead.len() < 2 {
+        let last_end = rounds.iter().map(|(_, end)| *end).filter(|end| *end > t).max();
+        ahead.push(match last_end {
+            Some(end) if !ahead.is_empty() || end - t >= warmup => end,
+            _ => start,
+        });
+    }
+    ahead.retain(|lock| lock - t >= ROUND_MIN_OPEN_SECS);
+    ahead
+}
+
+/// The rounds as `demand_locks` should see them when `gap` seconds are kept between a
+/// finish and the next start: each holds its place until `gap` after its end.
+fn held_until(rounds: &[(i64, i64)], gap: i64) -> Vec<(i64, i64)> {
+    rounds.iter().map(|(lock, end)| (*lock, *end + gap)).collect()
+}
+
+/// `t` or the next multiple of `step` after it.
+fn up_to_step(t: i64, step: i64) -> i64 {
+    t.div_euclid(step) * step + if t.rem_euclid(step) == 0 { 0 } else { step }
+}
+
+/// "Will SOL/USD be higher at 00:10 UTC than at 00:05 UTC on Dec 8, 2026?": the
+/// end first, then the lock; the date is the end's. A round that does not start
+/// and end on the minute (on demand) names its seconds: "at 00:10:25 UTC than at
+/// 00:05:25 UTC".
+fn round_question(asset: &str, lock_ts: i64, end_ts: i64) -> String {
+    let end = utc_label(end_ts);
+    let date = end.rsplit_once(' ').unwrap().0;
+    let seconds = lock_ts.rem_euclid(60) != 0 || end_ts.rem_euclid(60) != 0;
+    let time = |ts: i64| {
+        let s = ts.rem_euclid(86_400);
+        let hm = format!("{:02}:{:02}", s / 3600, s % 3600 / 60);
+        if seconds { format!("{hm}:{:02}", s % 60) } else { hm }
+    };
+    format!("Will {asset}/USD be higher at {} UTC than at {} UTC on {date}?", time(end_ts), time(lock_ts))
+}
+
+/// What the oracle does next for one unresolved round.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Wait,
+    /// This reading is the round's open.
+    Lock { usd: f64, ts: i64 },
+    /// The round ended with no open on record: take it from the price history at the lock.
+    Backfill,
+    /// Sign the outcome: Up ("yes") only if the close is above the open; a tie is "no".
+    Resolve { yes: bool, usd: f64, ts: i64 },
+    /// Strict settling only: the lock or the end went by and the source gave no price
+    /// for it in time. Nothing stands in: the round stays unresolved and, past its
+    /// deadline, void.
+    Missed,
+    /// Past the resolve deadline: the market is void and its tickets refund.
+    Void,
+}
+
+/// The rule every round settles by: the open is the first reading the source dates
+/// at or after the lock, the close the first it dates at or after the end. A
+/// stand-in reading (no time of its own) counts only once the boundary is
+/// FALLBACK_AFTER_SECS behind. `within` makes it strict: the reading must also be
+/// dated no later than that many seconds after the boundary, and a boundary the
+/// source has left behind is Missed, with no backfill from the price history.
+fn round_step(lock: i64, end: i64, deadline: i64, open: Option<f64>, now: i64, obs: Option<Obs>, within: Option<i64>) -> Step {
+    if now > deadline {
+        return Step::Void;
+    }
+    let at_or_after = |boundary: i64| {
+        obs.filter(|o| o.ts >= boundary && (o.primary || now - boundary >= FALLBACK_AFTER_SECS) && within.is_none_or(|w| o.ts - boundary <= w))
+    };
+    // Strict only: the source already dates its price past the window, or the window and
+    // the time a late answer takes to show up are both over.
+    let missed = |boundary: i64| {
+        within.is_some_and(|w| now - boundary > w + SHOWS_UP_WITHIN_SECS || obs.is_some_and(|o| o.primary && o.ts - boundary > w))
+    };
+    match open {
+        None if now < lock => Step::Wait,
+        None if now >= end && within.is_some() => Step::Missed,
+        None if now >= end => Step::Backfill,
+        None => match at_or_after(lock) {
+            Some(o) if o.ts < end => Step::Lock { usd: o.usd, ts: o.ts },
+            _ if missed(lock) => Step::Missed,
+            _ => Step::Wait,
+        },
+        Some(_) if now < end => Step::Wait,
+        Some(open) => match at_or_after(end) {
+            Some(o) => Step::Resolve { yes: o.usd > open, usd: o.usd, ts: o.ts },
+            None if missed(end) => Step::Missed,
+            None => Step::Wait,
+        },
     }
 }
 
-/// Hourly markets "Will SOL/USD be above $P at HH:00 UTC?", P = the price when
-/// the market opens. At the close the oracle observes the price, YES iff it is
-/// strictly above P, and signs the outcome with its FN-DSA-512 key; the program
-/// verifies that signature. Then it reveals and claims this machine's own
-/// winning tickets and sweeps the dust once every revealed winner is paid.
-fn oracle(once: bool) {
-    let _only_one = file_lock("oracle.lock");
+/// Whether a tick reads the price. On the fixed grid, always. On demand, only while a
+/// round can still use one: it is open, playing, or over and not resolved yet. With
+/// nobody playing there is nothing to settle and no chart to draw, and the key is metered.
+fn wants_price(on_demand: bool, missed: &HashSet<String>, markets: &[MarketEntry], t: i64) -> bool {
+    !on_demand
+        || markets.iter().any(|e| {
+            e.resolve_sig.is_none()
+                && e.fin.is_none()
+                && !missed.contains(&e.market)
+                && e.end().is_some_and(|end| t <= end + OBSERVE_WITHIN_SECS + SHOWS_UP_WITHIN_SECS)
+        })
+}
+
+/// Whether a round is still owed a price it may get any second: its open from the lock,
+/// its close from the end, for READING_FIRST_SECS (or the round's length, if shorter).
+fn reading_owed(lock: i64, end: i64, open: Option<f64>, t: i64) -> bool {
+    let since = t - if open.is_none() { lock } else { end };
+    (0..READING_FIRST_SECS.min(end - lock)).contains(&since)
+}
+
+/// Markets the loop still works on at `t`: a round from its lock until an hour
+/// past its end, an hourly market from its close for two days. A market it saw
+/// swept (`fin`) is done.
+fn oracle_active(e: &MarketEntry, t: i64) -> bool {
+    if e.fin.is_some() {
+        return false;
+    }
+    match (e.round_secs, e.close_ts) {
+        (Some(_), Some(lock)) => t >= lock && t <= e.end().unwrap_or(lock) + ROUND_SETTLE_SECS,
+        (None, Some(close)) => e.oracle && t >= close && t - close < 48 * 3600,
+        _ => false,
+    }
+}
+
+struct RoundCfg {
+    round: i64,
+    reveal: i64,
+    assets: Vec<&'static str>,
+    seed: u32,
+    /// Seconds the loop rests between two ticks.
+    tick: u64,
+    /// Rounds only while the node saw a player within this many seconds. None: the fixed grid.
+    on_demand: Option<i64>,
+    /// On demand, how long after it is asked for the first round of a chain locks.
+    warmup: i64,
+    /// On demand, how long after a round ends the next one locks: the finish (the final
+    /// price, the result) has the stage to itself, and a player who saw it can still pick.
+    gap: i64,
+    /// Print what would be done; send and write nothing.
+    dry: bool,
+}
+
+impl RoundCfg {
+    fn from_args(a: &[String]) -> Self {
+        let num = |f: &str, d: i64| arg(a, f).map(|n| n.parse::<i64>().unwrap_or_else(|_| die(&format!("{f} must be a number")))).unwrap_or(d);
+        let (round, reveal, seed) = (num("--round", ROUND_SECS), num("--reveal", ROUND_REVEAL_SECS), num("--seed", 1));
+        if round < 30 || reveal < 10 || !(0..=8).contains(&seed) {
+            die("--round must be at least 30 s, --reveal at least 10 s, --seed between 0 and 8");
+        }
+        let (tick, warmup, gap) = (num("--tick", ORACLE_TICK_SECS as i64), num("--warmup", ROUND_WARMUP_SECS), num("--gap", 0));
+        if !(0..=600).contains(&gap) {
+            die("--gap must be 0 to 600 s");
+        }
+        // A bare `--on-demand` must not fall back to the fixed grid without a word.
+        let on_demand = flag(a, "--on-demand").then(|| num("--on-demand", 0));
+        if !(1..=60).contains(&tick) || warmup < ROUND_MIN_OPEN_SECS || on_demand.is_some_and(|secs| secs < 10) {
+            die("--tick must be 1 to 60 s, --warmup at least 20 s, --on-demand at least 10 s");
+        }
+        let mut assets: Vec<&'static str> = vec![];
+        for x in arg(a, "--assets").unwrap_or_else(|| "SOL".into()).split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            let sym = asset_info(x).0;
+            if !assets.contains(&sym) {
+                assets.push(sym);
+            }
+        }
+        if assets.is_empty() {
+            die("--assets needs at least one of SOL, BTC, ETH");
+        }
+        RoundCfg { round, reveal, assets, seed: seed as u32, tick: tick as u64, on_demand, warmup, gap, dry: flag(a, "--dry-run") }
+    }
+}
+
+/// What the loop remembers between ticks. Nothing a restart cannot rebuild.
+#[derive(Default)]
+struct Loop {
+    balances_at: i64,
+    /// The cluster answered that it is not mainnet (asked until it answers).
+    devnet: bool,
+    /// When CoinGecko last answered; Binance stands in only after a silence.
+    primary_at: i64,
+    /// The newest reading already in prices.jsonl, per asset.
+    logged: HashMap<&'static str, i64>,
+    /// Skips already logged, so each is said once.
+    said: HashSet<String>,
+    /// Markets whose house winners were revealed by this process.
+    revealed: HashSet<String>,
+    /// "what:market" -> tries made.
+    tries: HashMap<String, u32>,
+    backfill_at: HashMap<String, i64>,
+    /// Rounds whose lock or end went by unseen (strict settling): no price can resolve them.
+    missed: HashSet<String>,
+    /// On demand: the last tick read no price, nobody was playing.
+    asleep: bool,
+    /// On demand: the lock chosen for the first round of a chain, kept until that round is
+    /// made, so every asset and every retry ask for the same market.
+    start_lock: Option<i64>,
+}
+
+impl Loop {
+    fn tried(&self, what: &str, market: &str) -> u32 {
+        self.tries.get(&format!("{what}:{market}")).copied().unwrap_or(0)
+    }
+    /// Counts one more try; false once `max` were made.
+    fn may_try(&mut self, what: &str, market: &str, max: u32) -> bool {
+        let n = self.tries.entry(format!("{what}:{market}")).or_default();
+        *n += 1;
+        *n <= max
+    }
+}
+
+/// An oracle event: appended to oracle.jsonl, or only printed in a dry run.
+fn note(cfg: &RoundCfg, v: serde_json::Value) {
+    if cfg.dry {
+        println!("{}", serde_json::json!({ "dry_run": v }));
+    } else {
+        log_oracle(v);
+    }
+}
+
+/// A `vsm` subcommand with effects, as a child process; a dry run only prints what
+/// would run. A failure is logged here and the loop goes on.
+fn act(cfg: &RoundCfg, what: &str, args: &[&str]) -> Option<String> {
+    if cfg.dry {
+        println!("{}", serde_json::json!({"dry_run": {"run": args}}));
+        return None;
+    }
+    match sub(args) {
+        Ok(out) => Some(out),
+        Err(err) => {
+            eprintln!("oracle: {what} failed: {err} ({})", args.join(" "));
+            None
+        }
+    }
+}
+
+/// The newest reading already in prices.jsonl per asset, so a restart repeats none.
+fn logged_prices() -> HashMap<&'static str, i64> {
+    let mut last = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(dir().join("prices.jsonl")) else { return last };
+    for line in text.lines().rev().take(2000) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let (Some(asset), Some(ts)) = (v["asset"].as_str(), v["ts"].as_i64()) else { continue };
+        if let Some((sym, _, _)) = ASSETS.iter().find(|(sym, _, _)| *sym == asset) {
+            let newest = last.entry(*sym).or_insert(ts);
+            *newest = (*newest).max(ts);
+        }
+    }
+    last
+}
+
+/// One line per new reading: the chart's feed. The node serves prices from this
+/// file, so the page draws exactly the readings the rounds settle on.
+fn log_price(cfg: &RoundCfg, asset: &str, usd: f64, ts: i64, src: &str) {
+    let line = price_line(asset, usd, ts, src);
+    if cfg.dry {
+        println!("{{\"dry_run\":{{\"prices.jsonl\":{line}}}}}");
+        return;
+    }
+    let wrote = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir().join("prices.jsonl"))
+        .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()));
+    if let Err(e) = wrote {
+        eprintln!("oracle: prices.jsonl: {e}");
+    }
+}
+
+/// {"asset":"SOL","ts":1796686030,"usd":59.53,"src":"coingecko"}: `ts` is when the
+/// source dated the price (the fetch time for a stand-in), `usd` every digit it gave.
+fn price_line(asset: &str, usd: f64, ts: i64, src: &str) -> String {
+    format!("{{\"asset\":\"{asset}\",\"ts\":{ts},\"usd\":{},\"src\":\"{src}\"}}", serde_json::to_string(&usd).unwrap())
+}
+
+/// Rounds. For every asset there is a market for each of the next two lock
+/// times. Bets land until the lock; the round is then live for `round` seconds.
+/// The open is the first price the source dates at or after the lock, the close
+/// the first it dates at or after the end; Up ("yes") wins only if the close is
+/// above the open. The oracle signs the outcome with its FN-DSA-512 key and the
+/// program verifies it. The house puts tickets on both sides of every round
+/// with one key of its own, opens its winners as soon as the outcome is signed,
+/// claims after the reveal window and sweeps once every revealed winner is paid.
+/// Hourly threshold markets made before rounds are still resolved as they were.
+///
+/// `--on-demand <secs>`: the lock times are not a fixed grid. A round is opened only
+/// while the node saw a player in the last <secs> (it stamps the `demand` file): the
+/// first one locks a warm-up after it is asked for, the next ones back to back, two
+/// ahead. With demand gone nothing new is opened and what exists is settled as ever;
+/// with nobody playing the price source is not asked at all. These rounds settle
+/// strictly: a lock or an end the oracle did not see in time is never guessed.
+fn oracle(once: bool, cfg: RoundCfg) {
+    // A dry run only reads: it neither waits on the running loop's lock nor writes.
+    let _only_one = (!cfg.dry).then(|| file_lock("oracle.lock"));
+    // No request is made here: an unreachable RPC at start is the first tick's problem,
+    // logged and tried again like any other.
+    let r = Rpc::new(&std::env::var("VINELAND_RPC").unwrap_or_else(|_| "https://api.devnet.solana.com".into()));
+    let mut lp = Loop { primary_at: now(), logged: logged_prices(), ..Default::default() };
+    eprintln!(
+        "oracle: {} s rounds on {}, {} s to reveal, {} house ticket(s) a side{}",
+        cfg.round,
+        cfg.assets.join(", "),
+        cfg.reveal,
+        cfg.seed,
+        if cfg.dry { " (dry run: nothing is sent or written)" } else { "" }
+    );
+    if let Some(secs) = cfg.on_demand {
+        eprintln!("oracle: on demand: rounds only while a player was seen in the last {secs} s; the first locks {} s after it is asked for", cfg.warmup);
+        if cfg.gap > 0 {
+            eprintln!("oracle: each next round locks {} s after the one before it ends", cfg.gap);
+        }
+    }
+    if cfg.tick != ORACLE_TICK_SECS {
+        eprintln!("oracle: a tick every {} s", cfg.tick);
+    }
     loop {
-        oracle_tick();
+        if !survive(|| oracle_tick(&r, &cfg, &mut lp)) {
+            eprintln!("oracle: that tick panicked; going on with the next");
+        }
         if once {
             break;
         }
-        std::thread::sleep(Duration::from_secs(20));
+        std::thread::sleep(Duration::from_secs(cfg.tick));
     }
 }
 
-fn oracle_tick() {
-    let r = rpc();
+/// {"round_secs":300,"on_demand":true,"demand_secs":180,"warmup_secs":75,"tick_secs":8,"ts":1796697000}
+fn status_json(cfg: &RoundCfg, t: i64) -> serde_json::Value {
+    serde_json::json!({
+        "round_secs": cfg.round, "on_demand": cfg.on_demand.is_some(), "demand_secs": cfg.on_demand,
+        "warmup_secs": cfg.warmup, "tick_secs": cfg.tick, "ts": t,
+    })
+}
+
+/// rounds.json in the state directory, rewritten every tick: what `vsm-node` tells the
+/// page about the engine in /api/health (the round length, whether rounds wait for
+/// demand, and how long ago the loop last ticked).
+fn write_status(cfg: &RoundCfg, lp: &mut Loop, t: i64) {
+    if cfg.dry {
+        return;
+    }
+    let (tmp, path) = (dir().join("rounds.json.tmp"), dir().join("rounds.json"));
+    let wrote = std::fs::write(&tmp, status_json(cfg, t).to_string()).and_then(|_| std::fs::rename(&tmp, &path));
+    if let Err(e) = wrote {
+        if lp.said.insert("rounds.json".into()) {
+            eprintln!("oracle: rounds.json: {e}");
+        }
+    }
+}
+
+/// When the node last saw a player (`GET /api/markets?active=1`): the unix time it keeps
+/// in the state directory's `demand` file.
+fn demand_stamp() -> Option<i64> {
+    std::fs::read_to_string(dir().join("demand")).ok()?.trim().parse().ok()
+}
+
+/// Runs one tick. Nothing transient may end the loop: the tick logs a network, RPC
+/// or price-source error and the next one tries again; should it panic all the
+/// same, the panic costs that tick only. False if it did.
+fn survive(tick: impl FnOnce()) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(tick)).is_ok()
+}
+
+fn oracle_tick(r: &Rpc, cfg: &RoundCfg, lp: &mut Loop) {
     let s = load();
     let t = now();
-    let state = |m: &str| r.client.get_account(&pkey(m)).ok().filter(|a| a.owner == mk::MARKET_ID).and_then(|a| MarketState::parse(&a.data));
-    // One price read per tick, for every asset.
-    let prices = usd_prices();
-    let price_of = |asset: &str| -> Result<(f64, &'static str), String> {
-        match &prices {
-            Ok((px, src)) => px.iter().find(|(a, _)| *a == asset).map(|(_, p)| (*p, *src)).ok_or_else(|| format!("no {asset} price")),
-            Err(e) => Err(e.clone()),
-        }
-    };
+    write_status(cfg, lp, t);
 
-    // 1. resolve every closed oracle market
-    for e in s.markets.iter().filter(|e| e.oracle && e.resolve_sig.is_none() && e.close_ts.is_some_and(|c| t >= c)) {
-        let Some(m) = state(&e.market) else { continue };
-        if m.phase != 0 || t > m.resolve_deadline_ts {
-            continue;
+    // 1. One price read a tick. Every new reading of a played asset goes to the chart's feed.
+    //    On demand, none while nobody is playing.
+    let mut obs: HashMap<&'static str, Obs> = HashMap::new();
+    let mut source = "";
+    if !wants_price(cfg.on_demand.is_some(), &lp.missed, &s.markets, t) {
+        lp.asleep = true;
+    } else {
+        if std::mem::take(&mut lp.asleep) {
+            // CoinGecko was not asked meanwhile, which is not silence: no stand-in yet.
+            lp.primary_at = t;
         }
-        let (Some(p), Ok((close, source))) = (e.price_open, price_of(e.asset())) else {
-            eprintln!("oracle: no price for {}, retrying", e.market);
-            continue;
-        };
-        let outcome = if close > p { "yes" } else { "no" };
-        match sub(&["resolve", "--market", &e.market, "--outcome", outcome, "--price-close", &close.to_string()]) {
-            Ok(tx) => log_oracle(serde_json::json!({
-                "event": "resolve", "asset": e.asset(), "market": e.market, "question": e.question, "price_open": p, "price_close": close,
-                "source": source, "close_ts": m.close_ts, "observed_ts": t, "outcome": outcome, "resolve_sig": tx,
-            })),
-            Err(err) => eprintln!("oracle: resolve {} failed: {err}", e.market),
-        }
-    }
-
-    // 2. keep one market open per asset for the next close
-    let close_ts = next_close(t);
-    let operator = key(&s.operator).pubkey();
-    let op_lamports = r.client.get_balance(&operator).unwrap_or(0);
-    eprintln!("oracle tick {t}: operator {operator} holds {} SOL", op_lamports as f64 / 1e9);
-    for (asset, _, _) in ASSETS {
-        if s.markets.iter().any(|e| e.oracle && e.asset() == asset && e.close_ts == Some(close_ts)) {
-            continue;
-        }
-        if op_lamports < ORACLE_MIN_OPERATOR_LAMPORTS {
-            log_oracle(serde_json::json!({
-                "event": "skip_create", "asset": asset, "close_ts": close_ts, "reason": "operator low on SOL", "operator_lamports": op_lamports,
-            }));
-            continue;
-        }
-        match price_of(asset) {
-            Ok((p, source)) => {
-                let p = (p * 100.0).round() / 100.0;
-                let q = oracle_question(asset, p, close_ts);
-                let args = [
-                    "create", "--question", &q, "--close-at", &close_ts.to_string(), "--deadline-in", &ORACLE_DEADLINE_MIN.to_string(),
-                    "--window", &ORACLE_WINDOW_MIN.to_string(), "--price-open", &p.to_string(), "--asset", asset,
-                ];
-                match sub(&args) {
-                    Ok(out) => log_oracle(serde_json::json!({
-                        "event": "create", "asset": asset, "market": out.trim_start_matches("market ").trim(), "question": q,
-                        "price_open": p, "source": source, "opened_ts": t, "close_ts": close_ts,
-                    })),
-                    Err(err) => eprintln!("oracle: create {asset} failed: {err}"),
+        match usd_observations(t - lp.primary_at >= FALLBACK_AFTER_SECS / 2) {
+            Ok((list, src)) => {
+                source = src;
+                for (asset, o) in list {
+                    if o.primary {
+                        lp.primary_at = t;
+                    }
+                    if cfg.assets.contains(&asset) && lp.logged.get(asset).is_none_or(|last| o.ts > *last) {
+                        lp.logged.insert(asset, o.ts);
+                        log_price(cfg, asset, o.usd, o.ts, if o.primary { "coingecko" } else { "binance" });
+                    }
+                    obs.insert(asset, o);
                 }
             }
-            Err(err) => eprintln!("oracle: no {asset} price to open a market: {err}"),
+            Err(e) => eprintln!("oracle: no price: {e}"),
         }
     }
 
-    // 3. this machine's own tickets on recent oracle markets
-    for e in s.markets.iter().filter(|e| e.oracle && e.resolve_sig.is_some() && e.close_ts.is_some_and(|c| t - c < 48 * 3600)) {
-        let Some(m) = state(&e.market) else { continue };
-        if m.phase != 1 {
-            continue;
+    // The programs are not audited: nothing is read from or sent to a cluster until it has
+    // answered that it is not mainnet. Unreachable is not an answer: ask again next tick.
+    if !lp.devnet {
+        match r.refuse_mainnet() {
+            Ok(()) => lp.devnet = true,
+            Err(e) if e.starts_with("refusing") => die(&e),
+            Err(e) => {
+                eprintln!("oracle: {}", e.lines().next().unwrap_or("cannot reach the RPC"));
+                return;
+            }
         }
-        let mine = s.tickets.iter().any(|tk| tk.market == e.market && tk.is_v2());
-        if t < m.reveal_end_ts() {
-            if mine {
-                let _ = sub(&["reveal", "--market", &e.market]).map_err(|err| eprintln!("oracle: reveal {}: {err}", e.market));
+    }
+
+    // 2. The chain's view of every market there is still work on, in one read.
+    let active: Vec<&MarketEntry> = s.markets.iter().filter(|e| oracle_active(e, t)).collect();
+    let keys: Vec<Pubkey> = active.iter().map(|e| pkey(&e.market)).collect();
+    let chain = match market_states(r, &keys) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("oracle: rpc: {e}");
+            return;
+        }
+    };
+    let (operator, relayer) = (key(&s.operator).pubkey(), key(&s.relayer).pubkey());
+
+    // 3. Unresolved markets first: the lock and the outcome are what the clock waits on.
+    //    `owed`: some round's open or close is due and has not come yet.
+    let hourly_prices = std::cell::OnceCell::new();
+    let mut owed = false;
+    for (e, m) in active.iter().zip(&chain) {
+        let Some(m) = m.as_ref().filter(|m| m.phase == 0) else { continue };
+        match e.round_secs {
+            Some(_) => owed |= round_tick(cfg, lp, &s, e, m, t, obs.get(e.asset()).copied(), source),
+            None => hourly_resolve(cfg, e, m, t, hourly_prices.get_or_init(usd_prices)),
+        }
+    }
+
+    // 4. Resolved, reveal window open: the house's winning seeds (again, if the reveal
+    //    right after resolving failed) and this machine's own winners.
+    for (e, m) in active.iter().zip(&chain) {
+        let Some(m) = m.as_ref().filter(|m| m.phase == 1 && t < m.reveal_end_ts()) else { continue };
+        let mine = s.tickets.iter().any(|tk| tk.market == e.market && tk.side == m.outcome && is_mine(&s, tk));
+        if mine && !lp.revealed.contains(&e.market) && act(cfg, "reveal", &["reveal", "--market", &e.market]).is_some() {
+            lp.revealed.insert(e.market.clone());
+        }
+    }
+
+    // 5. Reveal window over: claim, then sweep once every revealed winner is paid.
+    //    A market seen swept keeps its last numbers and is never read again.
+    //    Not while a price is owed: a claim, a sweep or a new round is a transaction or
+    //    two, and a player is looking at "reading the price" until the next tick reads it.
+    for (e, m) in active.iter().zip(&chain) {
+        if owed {
+            break;
+        }
+        let Some(m) = m else { continue };
+        if m.phase == 2 {
+            if !cfg.dry {
+                with_state(|s| {
+                    if let Some(x) = s.markets.iter_mut().find(|x| x.market == e.market) {
+                        x.fin = Some(Final {
+                            close_ts: m.close_ts,
+                            resolve_deadline_ts: m.resolve_deadline_ts,
+                            reveal_end_ts: m.reveal_end_ts(),
+                            ticket_amount: m.ticket_amount,
+                            pot: m.pot,
+                            sealed_count: m.sealed_count,
+                            outcome: m.outcome,
+                            winners: m.winners,
+                            share: m.share,
+                        });
+                    }
+                });
             }
             continue;
         }
-        if mine {
-            let _ = sub(&["claim", "--market", &e.market]).map_err(|err| eprintln!("oracle: claim {}: {err}", e.market));
+        if m.phase != 1 || t < m.reveal_end_ts() {
+            continue;
         }
-        if state(&e.market).is_some_and(|m| m.claimed == m.winners) {
-            match sub(&["sweep", "--market", &e.market]) {
-                Ok(_) => log_oracle(serde_json::json!({"event": "sweep", "market": e.market})),
-                Err(err) => eprintln!("oracle: sweep {}: {err}", e.market),
+        let unpaid = s.tickets.iter().any(|tk| tk.market == e.market && tk.side == m.outcome && tk.claim_sig.is_none() && is_mine(&s, tk));
+        if unpaid && lp.may_try("claim", &e.market, 3) {
+            // A round's seeds are paid back into the account the seeds are drawn from;
+            // an hourly market's local tickets to a fresh wallet each, as before.
+            let to = relayer.to_string();
+            let mut args = vec!["claim", "--market", e.market.as_str()];
+            if e.round_secs.is_some() {
+                args.extend(["--to", to.as_str()]);
+            }
+            act(cfg, "claim", &args);
+            continue; // the count of paid winners just changed: sweep on a fresh read
+        }
+        if m.claimed == m.winners && lp.may_try("sweep", &e.market, 5) && act(cfg, "sweep", &["sweep", "--market", &e.market]).is_some() {
+            note(cfg, serde_json::json!({"event": "sweep", "market": e.market}));
+        }
+    }
+
+    // 6. Open what the schedule lacks. The steps above can take a while (each is a
+    //    transaction or two), and twenty seconds to bet are counted from now, not from
+    //    when this tick began.
+    if !owed {
+        open_rounds(r, cfg, lp, &s, now(), &operator, &relayer);
+    }
+
+    if t - lp.balances_at >= 60 {
+        lp.balances_at = t;
+        let sol = |k: &Pubkey| r.client.get_balance(k).map(|l| format!("{} SOL", l as f64 / 1e9)).unwrap_or_else(|_| "?".into());
+        eprintln!("oracle {t}: operator {operator} holds {}, relayer {relayer} holds {}", sol(&operator), sol(&relayer));
+    }
+}
+
+/// One unresolved round: take its open, or sign its outcome, when the price says so.
+/// True while the round is still owed a price that may come any second (`reading_owed`).
+/// On demand, and for any lock the price history cannot date, the round settles
+/// strictly: see `round_step`.
+#[allow(clippy::too_many_arguments)]
+fn round_tick(cfg: &RoundCfg, lp: &mut Loop, s: &State, e: &MarketEntry, m: &MarketState, t: i64, obs: Option<Obs>, source: &str) -> bool {
+    let lock = m.close_ts;
+    let end = e.end_ts.unwrap_or(lock);
+    let strict = cfg.on_demand.is_some() || lock.rem_euclid(HISTORY_STEP_SECS) != 0;
+    let set_open = |usd: f64, ts: i64, source: &str| {
+        if !cfg.dry {
+            with_state(|s| {
+                if let Some(x) = s.markets.iter_mut().find(|x| x.market == e.market) {
+                    x.price_open = Some(usd);
+                    x.open_obs_ts = Some(ts);
+                }
+            });
+        }
+        note(cfg, serde_json::json!({
+            "event": "lock", "asset": e.asset(), "market": e.market, "lock_ts": lock, "end_ts": end,
+            "price_open": usd, "open_obs_ts": ts, "source": source, "observed_ts": t,
+        }));
+    };
+    match round_step(lock, end, m.resolve_deadline_ts, e.price_open, t, obs, strict.then_some(OBSERVE_WITHIN_SECS)) {
+        Step::Wait => return reading_owed(lock, end, e.price_open, t),
+        Step::Void => {}
+        Step::Missed => {
+            if lp.missed.insert(e.market.clone()) {
+                note(cfg, serde_json::json!({
+                    "event": "missed", "asset": e.asset(), "market": e.market, "lock_ts": lock, "end_ts": end,
+                    "moment": if e.price_open.is_none() { "lock" } else { "end" }, "observed_ts": t,
+                    "then": "stays unresolved: void after its deadline, tickets refund",
+                }));
+            }
+        }
+        Step::Lock { usd, ts } => set_open(usd, ts, source),
+        Step::Backfill => {
+            if lp.backfill_at.get(&e.market).is_some_and(|at| t - at < 30) {
+                return false;
+            }
+            lp.backfill_at.insert(e.market.clone(), t);
+            match history_points(e.asset(), lock - 600, lock + 600).map(|(points, _)| nearest(&points, lock, BACKFILL_MAX_GAP_SECS)) {
+                Ok(Some((usd, ts))) => {
+                    log_price(cfg, e.asset(), usd, ts, "coingecko-history");
+                    set_open(usd, ts, "coingecko-history");
+                }
+                Ok(None) => eprintln!("oracle: no price on record near the lock of {}: it voids unless one appears", e.market),
+                Err(err) => eprintln!("oracle: price history for {}: {err}", e.market),
+            }
+        }
+        Step::Resolve { yes, usd, ts } => {
+            let outcome = if yes { "yes" } else { "no" };
+            let args = ["resolve", "--market", &e.market, "--outcome", outcome, "--price-close", &usd.to_string(), "--close-obs-ts", &ts.to_string()];
+            // A resolve that failed is tried again on the next tick, before anything that can wait.
+            let Some(tx) = act(cfg, "resolve", &args) else { return !cfg.dry && reading_owed(lock, end, e.price_open, t) };
+            note(cfg, serde_json::json!({
+                "event": "resolve", "asset": e.asset(), "market": e.market, "question": e.question, "lock_ts": lock, "end_ts": end,
+                "price_open": e.price_open, "open_obs_ts": e.open_obs_ts, "price_close": usd, "close_obs_ts": ts,
+                "source": source, "observed_ts": t, "outcome": outcome, "resolve_sig": tx,
+            }));
+            // The reveal window is short: the house's winning seeds open at once.
+            let mine = s.tickets.iter().any(|tk| tk.market == e.market && tk.side == yes as u8 && is_mine(s, tk));
+            if mine && act(cfg, "reveal", &["reveal", "--market", &e.market]).is_some() {
+                lp.revealed.insert(e.market.clone());
+            }
+        }
+    }
+    false
+}
+
+/// An hourly threshold market past its close, resolved as before rounds: YES only
+/// if the two-decimal spot is above P.
+#[allow(clippy::type_complexity)]
+fn hourly_resolve(cfg: &RoundCfg, e: &MarketEntry, m: &MarketState, t: i64, prices: &Result<(Vec<(&'static str, f64)>, &'static str), String>) {
+    if t > m.resolve_deadline_ts {
+        return;
+    }
+    let spot = prices.as_ref().ok().and_then(|(px, source)| px.iter().find(|(a, _)| *a == e.asset()).map(|(_, p)| (*p, *source)));
+    let (Some(p), Some((close, source))) = (e.price_open, spot) else {
+        eprintln!("oracle: no price for {}, retrying", e.market);
+        return;
+    };
+    let outcome = if close > p { "yes" } else { "no" };
+    if let Some(tx) = act(cfg, "resolve", &["resolve", "--market", &e.market, "--outcome", outcome, "--price-close", &close.to_string()]) {
+        note(cfg, serde_json::json!({
+            "event": "resolve", "asset": e.asset(), "market": e.market, "question": e.question, "price_open": p, "price_close": close,
+            "source": source, "close_ts": m.close_ts, "observed_ts": t, "outcome": outcome, "resolve_sig": tx,
+        }));
+    }
+}
+
+/// The house's tickets on both sides of a round, unless the relayer (who pays their
+/// rent) is low. Counts as a try either way, so a low relayer never stalls the loop.
+fn seed_round(r: &Rpc, cfg: &RoundCfg, lp: &mut Loop, market: &str, asset: &str, relayer: &Pubkey) {
+    if !lp.may_try("seed", market, 3) {
+        return;
+    }
+    match r.client.get_balance(relayer) {
+        Ok(lamports) if lamports < SEED_MIN_RELAYER_LAMPORTS => {
+            if lp.said.insert(format!("skip_seed:{market}")) {
+                note(cfg, serde_json::json!({"event": "skip_seed", "asset": asset, "market": market, "reason": "relayer low on SOL", "relayer_lamports": lamports}));
+            }
+        }
+        Ok(_) => {
+            if let Some(out) = act(cfg, "seed", &["seed", "--market", market, "--n", &cfg.seed.to_string()]) {
+                let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+                note(cfg, serde_json::json!({"event": "seed", "asset": asset, "market": market, "seed_per_side": cfg.seed, "signature": v["signature"]}));
+            }
+        }
+        Err(e) => eprintln!("oracle: relayer balance: {e}"),
+    }
+}
+
+/// The lock times that should have a market at `t`: the fixed grid's next two, or,
+/// on demand, what `demand_locks` says for the rounds this state knows of any length.
+/// The lock time an idle engine picked is kept until its market exists, so a second
+/// try and every asset ask for the same market, not for one five seconds later.
+fn wanted_locks(cfg: &RoundCfg, lp: &mut Loop, s: &State, t: i64) -> Vec<i64> {
+    let Some(window) = cfg.on_demand else { return locks_to_open(t, cfg.round) };
+    let rounds: Vec<(i64, i64)> = s
+        .markets
+        .iter()
+        .filter(|e| e.round_secs.is_some() && cfg.assets.iter().any(|a| *a == e.asset()))
+        .filter_map(|e| Some((e.close_ts?, e.end()?)))
+        .collect();
+    let rounds: Vec<(i64, i64)> = held_until(&rounds, cfg.gap).into_iter().filter(|(_, end)| *end > t).collect();
+    let demand = demand_stamp().is_some_and(|at| t - at <= window);
+    let start = lp.start_lock.filter(|lock| lock - t >= ROUND_MIN_OPEN_SECS).unwrap_or_else(|| up_to_step(t + cfg.warmup, DEMAND_STEP_SECS));
+    let locks = demand_locks(t, demand, cfg.warmup, start, &rounds);
+    lp.start_lock = (locks.contains(&start) && !rounds.iter().any(|(lock, _)| *lock == start)).then_some(start);
+    locks
+}
+
+/// Opens what the schedule lacks, one market a tick so a price read never waits
+/// long: first the seeds an open round still misses, then the nearest lock time
+/// with no market yet.
+fn open_rounds(r: &Rpc, cfg: &RoundCfg, lp: &mut Loop, s: &State, t: i64, operator: &Pubkey, relayer: &Pubkey) {
+    let ours = |e: &&MarketEntry| e.round_secs == Some(cfg.round) && cfg.assets.iter().any(|a| *a == e.asset());
+    if cfg.seed > 0 {
+        let unseeded = s
+            .markets
+            .iter()
+            .filter(ours)
+            .find(|e| e.seeds.is_none() && e.close_ts.is_some_and(|lock| lock - t >= ROUND_MIN_OPEN_SECS) && lp.tried("seed", &e.market) < 3);
+        if let Some(e) = unseeded {
+            seed_round(r, cfg, lp, &e.market, e.asset(), relayer);
+            if !cfg.dry {
+                return;
+            }
+        }
+    }
+    let operator_lamports = std::cell::OnceCell::new();
+    // On demand a round of any length holds its lock time: a restart with another
+    // --round must not open a second market on top of one still running.
+    let held = |e: &&MarketEntry| if cfg.on_demand.is_some() { e.round_secs.is_some() } else { ours(e) };
+    for lock in wanted_locks(cfg, lp, s, t) {
+        for asset in &cfg.assets {
+            if s.markets.iter().filter(held).any(|e| e.asset() == *asset && e.close_ts == Some(lock)) {
+                continue;
+            }
+            let lamports = match operator_lamports.get_or_init(|| r.client.get_balance(operator)) {
+                Ok(l) => *l,
+                Err(e) => {
+                    eprintln!("oracle: operator balance: {e}");
+                    return;
+                }
+            };
+            if lamports < ORACLE_MIN_OPERATOR_LAMPORTS {
+                if lp.said.insert(format!("skip_create:{asset}:{lock}")) {
+                    note(cfg, serde_json::json!({"event": "skip_create", "asset": asset, "lock_ts": lock, "reason": "operator low on SOL", "operator_lamports": lamports}));
+                }
+                continue;
+            }
+            let end = lock + cfg.round;
+            let q = round_question(asset, lock, end);
+            let args = [
+                "create", "--question", &q, "--close-at", &lock.to_string(), "--deadline-secs", &(cfg.round + ROUND_DEADLINE_SECS).to_string(),
+                "--window-secs", &cfg.reveal.to_string(), "--round", &cfg.round.to_string(), "--asset", asset,
+            ];
+            if let Some(out) = act(cfg, "create", &args) {
+                let market = out.trim_start_matches("market ").trim().to_string();
+                note(cfg, serde_json::json!({
+                    "event": "create", "asset": asset, "market": market, "question": q, "lock_ts": lock, "end_ts": end,
+                    "round_secs": cfg.round, "reveal_secs": cfg.reveal, "opened_ts": t,
+                }));
+                if cfg.seed > 0 {
+                    seed_round(r, cfg, lp, &market, asset, relayer);
+                }
+            }
+            if !cfg.dry {
+                return;
             }
         }
     }
@@ -1246,20 +2725,530 @@ fn oracle_tick() {
 mod tests {
     use super::*;
 
+    /// 00:00:00 UTC on Dec 8, 2026: a multiple of 300.
+    const H: i64 = 1_796_688_000;
+
+    fn cg(usd: f64, ts: i64) -> Option<Obs> {
+        Some(Obs { usd, ts, primary: true })
+    }
+    fn binance(usd: f64, fetched: i64) -> Option<Obs> {
+        Some(Obs { usd, ts: fetched, primary: false })
+    }
+    fn entry(round: Option<i64>, close: Option<i64>) -> MarketEntry {
+        MarketEntry {
+            market: "m".into(),
+            market_id: 1,
+            question: "q".into(),
+            resolve_sig: None,
+            close_ts: close,
+            oracle: round.is_none(),
+            price_open: None,
+            price_close: None,
+            asset: None,
+            round_secs: round,
+            end_ts: round.zip(close).map(|(r, c)| c + r),
+            open_obs_ts: None,
+            close_obs_ts: None,
+            seeds: None,
+            reveal_secs: round.map(|_| 75),
+            fin: None,
+        }
+    }
+    fn fin() -> Final {
+        Final { close_ts: H, resolve_deadline_ts: H + 1200, reveal_end_ts: H + 400, ticket_amount: 980_300, pot: 1_960_600, sealed_count: 2, outcome: 1, winners: 1, share: 1_960_600 }
+    }
+
     #[test]
     fn utc_labels() {
         assert_eq!(utc_label(0), "Jan 1, 1970 00:00");
         // 1796686142 = 20:29:02 BRT on Dec 7, 2026 (market 3's close) = 23:29:02 UTC
         assert_eq!(utc_label(1_796_686_142), "Dec 7, 2026 23:29");
-        assert_eq!(oracle_question("SOL", 59.634, 1_796_688_000), "Will SOL/USD be above $59.63 at 00:00 UTC on Dec 8, 2026?");
-        assert_eq!(oracle_question("BTC", 97_123.456, 1_796_688_000), "Will BTC/USD be above $97123.46 at 00:00 UTC on Dec 8, 2026?");
+        assert_eq!(H % 300, 0);
+        assert_eq!(utc_label(H), "Dec 8, 2026 00:00");
     }
 
     #[test]
-    fn next_close_keeps_twenty_minutes_open() {
-        let h = 1_796_688_000; // a top of the hour
-        assert_eq!(next_close(h), h + 3600);
-        assert_eq!(next_close(h + 39 * 60), h + 3600);
-        assert_eq!(next_close(h + 41 * 60), h + 7200);
+    fn two_locks_ahead_and_twenty_seconds_to_bet() {
+        // a lock that is now is not ahead
+        assert_eq!(next_locks(H, 300), [H + 300, H + 600]);
+        assert_eq!(next_locks(H + 1, 300), [H + 300, H + 600]);
+        assert_eq!(next_locks(H + 299, 300), [H + 300, H + 600]);
+        assert_eq!(next_locks(H + 59, 60), [H + 60, H + 120]);
+        assert_eq!(locks_to_open(H + 100, 300), vec![H + 300, H + 600]);
+        // exactly 20 s to the lock: still opened; 19 s: only the one after
+        assert_eq!(locks_to_open(H + 280, 300), vec![H + 300, H + 600]);
+        assert_eq!(locks_to_open(H + 281, 300), vec![H + 600]);
+    }
+
+    #[test]
+    fn question_names_the_end_then_the_lock() {
+        assert_eq!(round_question("SOL", H + 300, H + 600), "Will SOL/USD be higher at 00:10 UTC than at 00:05 UTC on Dec 8, 2026?");
+        // across midnight the date is the end's
+        assert_eq!(round_question("BTC", H - 300, H), "Will BTC/USD be higher at 00:00 UTC than at 23:55 UTC on Dec 8, 2026?");
+    }
+
+    #[test]
+    fn stages() {
+        let (lock, deadline, reveal_end) = (H, H + 1200, H + 400);
+        assert_eq!(stage(0, lock - 1, lock, deadline, i64::MAX), "open");
+        assert_eq!(stage(0, lock, lock, deadline, i64::MAX), "live");
+        // the resolver may still answer at the deadline itself
+        assert_eq!(stage(0, deadline, lock, deadline, i64::MAX), "live");
+        assert_eq!(stage(0, deadline + 1, lock, deadline, i64::MAX), "void");
+        assert_eq!(stage(1, reveal_end - 1, lock, deadline, reveal_end), "opening");
+        assert_eq!(stage(1, reveal_end, lock, deadline, reveal_end), "settled");
+        assert_eq!(stage(2, lock, lock, deadline, reveal_end), "settled");
+    }
+
+    #[test]
+    fn open_is_the_first_reading_dated_at_or_after_the_lock() {
+        let (lock, end, deadline) = (H, H + 300, H + 1200);
+        let step = |now, obs| round_step(lock, end, deadline, None, now, obs, None);
+        // before the lock nothing is taken, however fresh
+        assert_eq!(step(lock - 1, cg(60.0, lock - 1)), Step::Wait);
+        // after the lock, a reading last updated before it is not the open
+        assert_eq!(step(lock + 3, cg(60.0, lock - 10)), Step::Wait);
+        assert_eq!(step(lock + 3, None), Step::Wait);
+        // dated exactly at the lock, or after it: that is the open, with its own time
+        assert_eq!(step(lock + 3, cg(60.5, lock)), Step::Lock { usd: 60.5, ts: lock });
+        assert_eq!(step(lock + 40, cg(60.7, lock + 38)), Step::Lock { usd: 60.7, ts: lock + 38 });
+    }
+
+    #[test]
+    fn close_is_the_first_reading_dated_at_or_after_the_end_and_a_tie_is_no() {
+        let (lock, end, deadline) = (H, H + 300, H + 1200);
+        let step = |now, obs| round_step(lock, end, deadline, Some(60.0), now, obs, None);
+        assert_eq!(step(end - 1, cg(61.0, end - 1)), Step::Wait);
+        // the round is over but the freshest reading is from before its end
+        assert_eq!(step(end + 2, cg(61.0, end - 10)), Step::Wait);
+        assert_eq!(step(end + 9, cg(60.01, end + 1)), Step::Resolve { yes: true, usd: 60.01, ts: end + 1 });
+        assert_eq!(step(end + 9, cg(59.99, end)), Step::Resolve { yes: false, usd: 59.99, ts: end });
+        assert_eq!(step(end + 9, cg(60.0, end + 4)), Step::Resolve { yes: false, usd: 60.0, ts: end + 4 });
+        // the deadline itself still resolves
+        assert_eq!(step(deadline, cg(61.0, deadline - 2)), Step::Resolve { yes: true, usd: 61.0, ts: deadline - 2 });
+    }
+
+    #[test]
+    fn a_stand_in_price_waits_a_minute_past_the_boundary() {
+        let (lock, end, deadline) = (H, H + 300, H + 1200);
+        assert_eq!(round_step(lock, end, deadline, None, lock + 59, binance(60.0, lock + 59), None), Step::Wait);
+        assert_eq!(round_step(lock, end, deadline, None, lock + 60, binance(60.0, lock + 60), None), Step::Lock { usd: 60.0, ts: lock + 60 });
+        assert_eq!(round_step(lock, end, deadline, Some(60.0), end + 59, binance(61.0, end + 59), None), Step::Wait);
+        assert_eq!(round_step(lock, end, deadline, Some(60.0), end + 60, binance(61.0, end + 60), None), Step::Resolve { yes: true, usd: 61.0, ts: end + 60 });
+    }
+
+    #[test]
+    fn a_missed_lock_is_backfilled_and_a_missed_deadline_voids() {
+        let (lock, end, deadline) = (H, H + 300, H + 1200);
+        // no open by the end: the live price is not the open any more
+        assert_eq!(round_step(lock, end, deadline, None, end, cg(60.0, end - 5), None), Step::Backfill);
+        assert_eq!(round_step(lock, end, deadline, None, end + 500, cg(60.0, end + 499), None), Step::Backfill);
+        assert_eq!(round_step(lock, end, deadline, None, deadline + 1, cg(60.0, deadline), None), Step::Void);
+        assert_eq!(round_step(lock, end, deadline, Some(60.0), deadline + 1, cg(61.0, deadline), None), Step::Void);
+    }
+
+    #[test]
+    fn nearest_history_point() {
+        let points = [(H - 300, 1.0), (H, 2.0), (H + 300, 3.0)];
+        assert_eq!(nearest(&points, H, 150), Some((2.0, H)));
+        assert_eq!(nearest(&points, H + 149, 150), Some((2.0, H)));
+        assert_eq!(nearest(&points, H + 151, 150), Some((3.0, H + 300)));
+        assert_eq!(nearest(&points[..1], H, 150), None);
+        assert_eq!(nearest(&[], H, 150), None);
+    }
+
+    #[test]
+    fn what_the_loop_and_the_listing_still_look_at() {
+        let round = entry(Some(300), Some(H));
+        assert!(!oracle_active(&round, H - 1));
+        assert!(oracle_active(&round, H));
+        assert!(oracle_active(&round, H + 300 + ROUND_SETTLE_SECS));
+        assert!(!oracle_active(&round, H + 300 + ROUND_SETTLE_SECS + 1));
+        // by its own clock a round can change until its deadline plus its reveal window
+        assert!(may_be_unfinished(&round, H + 300 + 900 + 75));
+        assert!(!may_be_unfinished(&round, H + 300 + 900 + 76));
+        let swept = MarketEntry { fin: Some(fin()), ..entry(Some(300), Some(H)) };
+        assert!(!oracle_active(&swept, H + 10) && !may_be_unfinished(&swept, H + 10));
+        let hourly = entry(None, Some(H));
+        assert!(!oracle_active(&hourly, H - 1));
+        assert!(oracle_active(&hourly, H + 47 * 3600));
+        assert!(!oracle_active(&hourly, H + 48 * 3600));
+        // a market made by hand, with no close on record, is never the oracle's
+        assert!(!oracle_active(&MarketEntry { oracle: false, ..entry(None, None) }, H));
+    }
+
+    #[test]
+    fn recent_keeps_n_finished_of_each_asset() {
+        // newest first: (asset, finished)
+        let items = vec![("SOL", false), ("SOL", true), ("BTC", true), ("SOL", true), ("SOL", true), ("BTC", false), ("BTC", true), ("BTC", true)];
+        let kept = first_per_asset(items, 2, |x| x.0.to_string(), |x| x.1);
+        assert_eq!(kept, vec![("SOL", false), ("SOL", true), ("BTC", true), ("SOL", true), ("BTC", false), ("BTC", true)]);
+    }
+
+    #[test]
+    fn the_public_view_of_a_round_and_of_an_hourly_market() {
+        let mut e = MarketEntry { asset: Some("BTC".into()), seeds: Some(1), price_open: Some(47_871.22076639201), open_obs_ts: Some(H + 12), ..entry(Some(300), Some(H)) };
+        let st = final_status(&e, &fin());
+        let v = public_view(&st, &e, H + 500);
+        assert_eq!((v["asset"].as_str(), v["round_secs"].as_i64(), v["lock_ts"].as_i64(), v["end_ts"].as_i64()), (Some("BTC"), Some(300), Some(H), Some(H + 300)));
+        assert_eq!((v["stage"].as_str(), v["seed_per_side"].as_u64(), v["open_obs_ts"].as_i64()), (Some("settled"), Some(1), Some(H + 12)));
+        assert!(v["close_obs_ts"].is_null() && v["price_close"].is_null());
+        assert_eq!(v["price_open"].as_f64(), Some(47_871.22076639201));
+        // every field the app already read is still there
+        for k in ["market", "question", "phase", "close_ts", "resolve_deadline_ts", "reveal_end_ts", "ticket_amount", "pot", "sealed_count", "outcome", "resolve_sig", "winners", "share"] {
+            assert!(v.get(k).is_some(), "{k}");
+        }
+        e = entry(None, Some(H));
+        let v = public_view(&final_status(&e, &fin()), &e, H + 500);
+        assert!(v["round_secs"].is_null());
+        assert_eq!((v["asset"].as_str(), v["lock_ts"].as_i64(), v["end_ts"].as_i64(), v["seed_per_side"].as_u64()), (Some("SOL"), Some(H), Some(H), Some(0)));
+    }
+
+    #[test]
+    fn hourly_entries_read_and_write_as_before() {
+        let old = r#"{"market":"m","market_id":4,"question":"q","resolve_sig":null,"close_ts":1796680800,"oracle":true,"price_open":59.58,"price_close":59.32,"asset":"SOL"}"#;
+        let e: MarketEntry = serde_json::from_str(old).unwrap();
+        assert!(e.round_secs.is_none() && e.fin.is_none());
+        assert_eq!(e.end(), Some(1_796_680_800));
+        assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::from_str::<serde_json::Value>(old).unwrap());
+    }
+
+    #[test]
+    fn a_tick_that_panics_does_not_end_the_loop() {
+        // what killed the hourly loop: an expect() on an RPC that could not be resolved
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let died = !survive(|| panic!("devnet only: cannot reach https://api.devnet.solana.com: dns error"));
+        std::panic::set_hook(quiet);
+        assert!(died);
+        let mut ticks = 0;
+        assert!(survive(|| ticks += 1));
+        assert_eq!(ticks, 1);
+    }
+
+    #[test]
+    fn a_market_found_on_chain_is_taken_over_only_if_it_is_the_one_asked_for() {
+        let qh: [u8; 32] = Sha256::digest(round_question("SOL", H, H + 300).as_bytes()).into();
+        let m = MarketState {
+            authority: Pubkey::default(),
+            pool: Pubkey::default(),
+            mint: Pubkey::default(),
+            treasury: Pubkey::default(),
+            resolver: Pubkey::default(),
+            market_id: 11,
+            question_hash: qh,
+            close_ts: H,
+            resolve_deadline_ts: H + 1200,
+            reveal_window_secs: 75,
+            ticket_amount: 980_300,
+            phase: 0,
+            outcome: 0,
+            sealed_count: 0,
+            winners: 0,
+            pot: 0,
+            share: 0,
+            resolved_ts: 0,
+            claimed: 0,
+        };
+        assert!(same_market(&m, &qh, H, H + 1200, 75));
+        assert!(!same_market(&m, &qh, H + 300, H + 1500, 75)); // the next round
+        assert!(!same_market(&m, &qh, H, H + 1200, 600)); // another reveal window
+        let other: [u8; 32] = Sha256::digest(round_question("BTC", H, H + 300).as_bytes()).into();
+        assert!(!same_market(&m, &other, H, H + 1200, 75)); // another asset
+    }
+
+    #[test]
+    fn a_price_line_keeps_every_digit() {
+        let line = price_line("SOL", 59.32485501168002, H + 14, "coingecko");
+        assert_eq!(line, r#"{"asset":"SOL","ts":1796688014,"usd":59.32485501168002,"src":"coingecko"}"#);
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["usd"].as_f64(), Some(59.32485501168002));
+    }
+
+    #[test]
+    fn program_error_codes() {
+        assert_eq!(program_error("Error processing Instruction 0: custom program error: 0x1770"), Some("0x1770"));
+        assert_eq!(program_error("Transaction simulation failed: Error processing Instruction 0: custom program error: 0x1; 3 log messages"), Some("0x1"));
+        assert_eq!(program_error("blockhash not found"), None);
+    }
+
+    #[test]
+    fn a_seed_is_the_houses_and_a_keyed_ticket_signs_for_itself() {
+        let house = HouseKey { sk: "aa".into(), vk: "bb".into(), key_hash: "cc".into() };
+        let ticket = |sk: Option<&str>, kh: Option<&str>| TicketSecret {
+            market: "m".into(),
+            commitment: "c".into(),
+            side: 1,
+            salt: [0; 32],
+            sk: sk.map(String::from),
+            vk: sk.map(|_| "dd".into()),
+            key_hash: kh.map(String::from),
+            destination: None,
+            payout: None,
+            payout_keypair: None,
+            claim_sig: None,
+        };
+        let with = State { house: Some(house), ..Default::default() };
+        let without = State::default();
+        let (seed, own, v1) = (ticket(None, Some("cc")), ticket(Some("ee"), Some("ff")), ticket(None, None));
+        assert!(is_mine(&with, &seed) && is_mine(&with, &own) && !is_mine(&with, &v1));
+        assert!(!is_mine(&without, &seed) && is_mine(&without, &own));
+        // another house's seed (a different key hash) is not ours
+        assert!(!is_mine(&with, &ticket(None, Some("zz"))));
+        assert_eq!(ticket_keys(&with, &seed), (vec![0xaa], vec![0xbb]));
+        assert_eq!(ticket_keys(&with, &own), (vec![0xee], vec![0xdd]));
+    }
+    fn args(line: &str) -> Vec<String> {
+        line.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn question_carries_seconds_only_off_the_minute() {
+        // on the minute: the text the fixed grid has always made
+        assert_eq!(round_question("SOL", H + 300, H + 600), "Will SOL/USD be higher at 00:10 UTC than at 00:05 UTC on Dec 8, 2026?");
+        assert_eq!(round_question("SOL", H + 60, H + 120), "Will SOL/USD be higher at 00:02 UTC than at 00:01 UTC on Dec 8, 2026?");
+        // five seconds off: both times say so
+        assert_eq!(round_question("SOL", H + 325, H + 625), "Will SOL/USD be higher at 00:10:25 UTC than at 00:05:25 UTC on Dec 8, 2026?");
+        // one of the two off the minute is enough for both to carry seconds
+        assert_eq!(round_question("ETH", H + 300, H + 390), "Will ETH/USD be higher at 00:06:30 UTC than at 00:05:00 UTC on Dec 8, 2026?");
+        assert_eq!(round_question("BTC", H - 295, H + 5), "Will BTC/USD be higher at 00:00:05 UTC than at 23:55:05 UTC on Dec 8, 2026?");
+    }
+
+    #[test]
+    fn a_warm_up_ends_on_a_five_second_mark() {
+        assert_eq!(up_to_step(H + 75, 5), H + 75);
+        assert_eq!(up_to_step(H + 76, 5), H + 80);
+        assert_eq!(up_to_step(H + 79, 5), H + 80);
+        assert_eq!(up_to_step(H + 80, 5), H + 80);
+    }
+
+    #[test]
+    fn without_demand_no_round_is_opened() {
+        let playing_and_open = [(H - 100, H + 200), (H + 200, H + 500)];
+        assert_eq!(demand_locks(H, false, 75, H + 75, &[]), Vec::<i64>::new());
+        assert_eq!(demand_locks(H, false, 75, H + 75, &playing_and_open), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn an_idle_engine_opens_one_round_a_warm_up_away() {
+        assert_eq!(demand_locks(H, true, 75, H + 75, &[]), vec![H + 75]);
+        // the caller's pinned start is the one asked for again
+        assert_eq!(demand_locks(H + 8, true, 75, H + 75, &[]), vec![H + 75]);
+        // rounds that are over do not count (the caller passes none, but an end at `t` is over)
+        assert_eq!(demand_locks(H, true, 75, H + 75, &[(H - 300, H)]), vec![H + 75]);
+    }
+
+    #[test]
+    fn with_demand_two_rounds_are_kept_ahead_back_to_back() {
+        let (a, b, c) = ((H + 75, H + 375), (H + 375, H + 675), (H + 675, H + 975));
+        // one open: the next locks when it ends
+        assert_eq!(demand_locks(H + 8, true, 75, H + 85, &[a]), vec![H + 75, H + 375]);
+        // two open: nothing to add
+        assert_eq!(demand_locks(H + 16, true, 75, H + 95, &[a, b]), vec![H + 75, H + 375]);
+        // the first one locked: one playing, one open, so a third is due at the last end
+        assert_eq!(demand_locks(H + 75, true, 75, H + 150, &[a, b]), vec![H + 375, H + 675]);
+        assert_eq!(demand_locks(H + 100, true, 75, H + 175, &[a, b, c]), vec![H + 375, H + 675]);
+        // several assets on the same times are one chain
+        assert_eq!(demand_locks(H + 8, true, 75, H + 85, &[a, a, a]), vec![H + 75, H + 375]);
+    }
+
+    #[test]
+    fn a_chain_left_with_only_a_playing_round_goes_on_or_starts_again() {
+        let playing = (H + 75, H + 375);
+        // 275 s left to play: the next round locks at its end, time enough to pick
+        assert_eq!(demand_locks(H + 100, true, 75, H + 175, &[playing]), vec![H + 375]);
+        // exactly a warm-up left: still back to back
+        assert_eq!(demand_locks(H + 300, true, 75, H + 375, &[playing]), vec![H + 375]);
+        // less than a warm-up left: a round locking at its end could not be picked in time
+        assert_eq!(demand_locks(H + 320, true, 75, H + 395, &[playing]), vec![H + 395]);
+        // and once that one exists the chain is back to back again, from the latest end
+        assert_eq!(demand_locks(H + 328, true, 75, H + 405, &[playing, (H + 395, H + 695)]), vec![H + 395, H + 695]);
+    }
+
+    #[test]
+    fn a_lock_less_than_twenty_seconds_away_is_not_asked_for() {
+        // the open round locks in 5 s: another asset is not given a market there any more
+        assert_eq!(demand_locks(H + 70, true, 75, H + 145, &[(H + 75, H + 375)]), vec![H + 375]);
+        assert_eq!(demand_locks(H, true, 75, H + 19, &[]), Vec::<i64>::new());
+        assert_eq!(demand_locks(H, true, 75, H + 20, &[]), vec![H + 20]);
+    }
+
+    #[test]
+    fn a_gap_puts_the_next_lock_after_the_finish_of_the_round_before() {
+        const H: i64 = 1_796_700_000;
+        let a = (H + 60, H + 180);
+        let b = (H + 240, H + 360);
+        // no gap: back to back, as before
+        assert_eq!(demand_locks(H + 8, true, 60, H + 70, &held_until(&[a], 0)), vec![H + 60, H + 180]);
+        // a minute between a finish and the next start
+        assert_eq!(demand_locks(H + 8, true, 60, H + 70, &held_until(&[a], 60)), vec![H + 60, H + 240]);
+        assert_eq!(demand_locks(H + 100, true, 60, H + 160, &held_until(&[a, b], 60)), vec![H + 240, H + 420]);
+        // the round before ended ten seconds ago: the next is still the one a minute after its end
+        assert_eq!(demand_locks(H + 190, true, 60, H + 250, &held_until(&[a, b], 60)), vec![H + 240, H + 420]);
+        // only a round inside its gap is left and its slot is too near to pick: the chain starts over
+        assert_eq!(demand_locks(H + 190, true, 60, H + 250, &held_until(&[a], 60)), vec![H + 250]);
+    }
+
+    #[test]
+    fn strict_rounds_take_only_a_reading_dated_soon_after_the_moment() {
+        let (lock, end, deadline) = (H + 325, H + 625, H + 1525);
+        let open = |now, obs| round_step(lock, end, deadline, None, now, obs, Some(OBSERVE_WITHIN_SECS));
+        let close = |now, obs| round_step(lock, end, deadline, Some(60.0), now, obs, Some(OBSERVE_WITHIN_SECS));
+        assert_eq!(open(lock - 1, cg(60.0, lock - 1)), Step::Wait);
+        // a reading dated before the lock is not the open, and is no reason to give up
+        assert_eq!(open(lock + 10, cg(60.0, lock - 3)), Step::Wait);
+        assert_eq!(open(lock + 20, cg(60.0, lock + 17)), Step::Lock { usd: 60.0, ts: lock + 17 });
+        assert_eq!(open(lock + 95, cg(60.0, lock + 90)), Step::Lock { usd: 60.0, ts: lock + 90 });
+        // the source's first date at or after the lock is already too far from it
+        assert_eq!(open(lock + 95, cg(60.0, lock + 91)), Step::Missed);
+        // nothing at all: waited for 90 s and 30 s more for a reading to show up
+        assert_eq!(open(lock + 120, None), Step::Wait);
+        assert_eq!(open(lock + 121, None), Step::Missed);
+        assert_eq!(open(lock + 121, cg(60.0, lock - 3)), Step::Missed);
+        // a stand-in still waits its minute, and cannot by itself say the moment was missed
+        assert_eq!(open(lock + 59, binance(60.0, lock + 59)), Step::Wait);
+        assert_eq!(open(lock + 60, binance(60.0, lock + 60)), Step::Lock { usd: 60.0, ts: lock + 60 });
+        assert_eq!(open(lock + 95, binance(60.0, lock + 95)), Step::Wait);
+        // no open by the end: never taken from history
+        assert_eq!(open(end, cg(60.0, end - 5)), Step::Missed);
+        assert_eq!(close(end - 1, cg(61.0, end - 1)), Step::Wait);
+        assert_eq!(close(end + 20, cg(61.0, end + 17)), Step::Resolve { yes: true, usd: 61.0, ts: end + 17 });
+        assert_eq!(close(end + 20, cg(60.0, end + 17)), Step::Resolve { yes: false, usd: 60.0, ts: end + 17 });
+        assert_eq!(close(end + 95, cg(61.0, end + 91)), Step::Missed);
+        assert_eq!(close(end + 121, None), Step::Missed);
+        assert_eq!(close(deadline + 1, cg(61.0, deadline)), Step::Void);
+    }
+
+    #[test]
+    fn the_grid_settles_as_before_however_late_the_reading() {
+        let (lock, end, deadline) = (H, H + 300, H + 1200);
+        // the same late readings that a strict round gives up on
+        assert_eq!(round_step(lock, end, deadline, None, lock + 95, cg(60.0, lock + 91), None), Step::Lock { usd: 60.0, ts: lock + 91 });
+        assert_eq!(round_step(lock, end, deadline, None, lock + 121, None, None), Step::Wait);
+        assert_eq!(round_step(lock, end, deadline, Some(60.0), end + 400, cg(61.0, end + 391), None), Step::Resolve { yes: true, usd: 61.0, ts: end + 391 });
+    }
+
+    #[test]
+    fn on_demand_the_price_is_read_only_while_a_round_can_use_it() {
+        let none = HashSet::new();
+        let round = entry(Some(300), Some(H + 75));
+        // the fixed grid reads it every tick, markets or not
+        assert!(wants_price(false, &none, &[], H));
+        assert!(!wants_price(true, &none, &[], H));
+        // open, playing, and waiting for its close
+        assert!(wants_price(true, &none, &[round.clone()], H));
+        assert!(wants_price(true, &none, &[round.clone()], H + 200));
+        assert!(wants_price(true, &none, &[round.clone()], H + 375 + 120));
+        // past the point where a strict round can still be resolved
+        assert!(!wants_price(true, &none, &[round.clone()], H + 375 + 121));
+        // resolved, finished, or given up on
+        let resolved = MarketEntry { resolve_sig: Some("sig".into()), ..round.clone() };
+        let finished = MarketEntry { fin: Some(fin()), ..round.clone() };
+        assert!(!wants_price(true, &none, &[resolved, finished], H + 200));
+        assert!(!wants_price(true, &HashSet::from(["m".to_string()]), &[round.clone()], H + 200));
+        // an hourly market made before rounds, near its close
+        assert!(wants_price(true, &none, &[entry(None, Some(H + 75))], H));
+    }
+
+    #[test]
+    fn a_round_is_owed_its_reading_first_for_ninety_seconds() {
+        let (lock, end) = (H + 75, H + 375);
+        assert!(!reading_owed(lock, end, None, lock - 1));
+        assert!(reading_owed(lock, end, None, lock));
+        assert!(reading_owed(lock, end, None, lock + 89));
+        assert!(!reading_owed(lock, end, None, lock + 90));
+        // with its open in hand, nothing is owed until the end
+        assert!(!reading_owed(lock, end, Some(60.0), lock + 5));
+        assert!(!reading_owed(lock, end, Some(60.0), end - 1));
+        assert!(reading_owed(lock, end, Some(60.0), end));
+        assert!(reading_owed(lock, end, Some(60.0), end + 89));
+        assert!(!reading_owed(lock, end, Some(60.0), end + 90));
+        // a round shorter than that is never owed past its own length
+        assert!(reading_owed(lock, lock + 30, None, lock + 29));
+        assert!(!reading_owed(lock, lock + 30, None, lock + 30));
+    }
+
+    #[test]
+    fn the_grid_is_the_default_and_the_new_flags_are_read() {
+        let live = RoundCfg::from_args(&args("oracle --round 300 --reveal 75 --assets SOL --seed 1"));
+        assert_eq!((live.round, live.reveal, live.seed, live.tick, live.on_demand, live.warmup, live.dry), (300, 75, 1, 5, None, 75, false));
+        assert_eq!(live.assets, vec!["SOL"]);
+        let new = RoundCfg::from_args(&args("oracle --round 300 --reveal 40 --assets SOL --seed 1 --on-demand 120 --warmup 60 --tick 8 --dry-run"));
+        assert_eq!((new.round, new.reveal, new.tick, new.on_demand, new.warmup, new.dry), (300, 40, 8, Some(120), 60, true));
+    }
+
+    #[test]
+    fn the_status_file_says_how_the_engine_runs() {
+        let grid = RoundCfg::from_args(&args("oracle"));
+        assert_eq!(
+            status_json(&grid, H),
+            serde_json::json!({"round_secs": 300, "on_demand": false, "demand_secs": null, "warmup_secs": 75, "tick_secs": 5, "ts": H})
+        );
+        let waiting = RoundCfg::from_args(&args("oracle --on-demand 120 --tick 8"));
+        assert_eq!(
+            status_json(&waiting, H + 9),
+            serde_json::json!({"round_secs": 300, "on_demand": true, "demand_secs": 120, "warmup_secs": 75, "tick_secs": 8, "ts": H + 9})
+        );
+    }
+
+    #[test]
+    fn a_slow_rpc_call_says_so() {
+        assert_eq!(slow_line("getAccountInfo", Duration::from_millis(2000)), None);
+        assert_eq!(slow_line("getAccountInfo", Duration::from_millis(10_740)).as_deref(), Some("slow rpc: getAccountInfo took 10.7 s"));
+    }
+
+    #[test]
+    fn the_timed_transport_changes_no_answer() {
+        // the Solana client's own mock: any balance is 50 lamports; "fails" answers null
+        let r = timed_client(AsyncRpcClient::new_mock("succeeds".into()));
+        assert_eq!(r.get_balance(&Pubkey::new_unique()).unwrap(), 50);
+        assert_eq!(r.url(), AsyncRpcClient::new_mock("succeeds".into()).url());
+        assert_eq!(r.commitment(), CommitmentConfig::confirmed());
+        assert!(timed_client(AsyncRpcClient::new_mock("fails".into())).get_balance(&Pubkey::new_unique()).is_err());
+    }
+
+    /// Needs the network, so it is not run by default: `cargo test --bin vsm -- --ignored`.
+    /// Read-only calls to the RPC through the client every subcommand uses.
+    #[test]
+    #[ignore]
+    fn live_reads_go_through_the_timed_transport() {
+        let r = rpc_at(std::env::var("VINELAND_RPC").unwrap_or_else(|_| "https://api.devnet.solana.com".into()));
+        r.refuse_mainnet().expect("an answer that it is not mainnet");
+        r.client.get_latest_blockhash().expect("a blockhash");
+        assert!(r.account(&mk::MARKET_ID).expect("a read").is_some(), "the market program is deployed");
+        // 32 random bytes: an address nobody has an account at
+        assert!(r.account(&Pubkey::new_from_array(rand_bytes())).expect("a read").is_none());
+    }
+
+    #[test]
+    fn a_cluster_stamp_stands_for_five_minutes_and_one_url() {
+        let (url, other) = ("https://api.devnet.solana.com", "https://devnet.example/?api-key=k");
+        let stamp = cluster_stamp(url, H);
+        assert!(!stamp.contains("devnet"), "the URL itself is not written down");
+        assert!(cluster_stamp_holds(&stamp, url, H));
+        assert!(cluster_stamp_holds(&stamp, url, H + 299));
+        assert!(!cluster_stamp_holds(&stamp, url, H + 300));
+        assert!(!cluster_stamp_holds(&stamp, url, H - 1), "a stamp from the future is no stamp");
+        assert!(!cluster_stamp_holds(&stamp, other, H));
+        assert!(!cluster_stamp_holds("", url, H));
+        assert!(!cluster_stamp_holds("{}", url, H));
+        // a URL that names mainnet is never waved through, stamp or not
+        let mainnet = "https://api.mainnet-beta.solana.com";
+        assert!(!cluster_stamp_holds(&cluster_stamp(mainnet, H), mainnet, H));
+    }
+
+    #[test]
+    fn a_wallet_that_cannot_pay_is_told_why() {
+        let acct = |balance, allowance| PlayAccount { token_account: Pubkey::default(), exists: true, balance, allowance };
+        assert_eq!(why_not(&acct(980_300, 980_300), 980_300), None);
+        assert_eq!(why_not(&acct(5_000_000, 980_299), 980_300).map(|w| w.0), Some("approve"));
+        assert_eq!(why_not(&acct(980_299, 5_000_000), 980_300).map(|w| w.0), Some("funds"));
+        assert_eq!(why_not(&acct(0, 0), 980_300).map(|w| w.0), Some("approve"));
+    }
+
+    #[test]
+    fn an_account_that_exists_is_the_system_programs_error_zero() {
+        // what a second ticket under one commitment fails with (the program's `init`)
+        assert_eq!(program_error("RPC response error -32002: Transaction simulation failed: Error processing Instruction 0: custom program error: 0x0; 9 log messages:"), Some("0x0"));
     }
 }

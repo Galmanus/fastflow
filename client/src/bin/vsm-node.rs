@@ -2,21 +2,45 @@
 //! it never holds a bettor's side, salt or key, and it cannot redirect a payout,
 //! because the program pays only to a destination the bettor's FN-DSA-512 key signed.
 //!
-//!   vsm-node [--bind 127.0.0.1:8788] [--dist ../app/dist] [--allow-origin *] [--max-queue 6]
+//!   vsm-node [--bind 127.0.0.1:8788] [--dist ../app/dist] [--allow-origin *] [--max-queue 6] [--prices <file>]
+//!            [--setups-per-hour 60] [--setups-per-client 5]
+//!            --prices: the oracle's price readings (default: prices.jsonl in the state directory)
+//!            --setups-per-hour, --setups-per-client: how many new wallets the relayer sets up (it pays
+//!            for their token account) in any hour, in all and for one client address (the
+//!            `cf-connecting-ip` header, when there is one). Past either: 429, code "busy".
 //!
-//!   GET  /api/health                      {ok, program, queue, unspent_notes}
-//!   GET  /api/markets                     every v2 market, public view (cached 5 s)
+//!   GET  /api/health                      {ok, now, program, queue, unspent_notes, rounds}   now: this node's clock
+//!        rounds: {round_secs, on_demand, demand_age, tick_age} from the oracle's rounds.json. demand_age:
+//!        seconds since a player's page last asked for the markets (null: never); tick_age: seconds
+//!        since the oracle last ticked (null: no oracle has run here)
+//!   GET  /api/markets[?active=1]          the markets still running and the 12 last finished per asset (cached 2 s)
+//!        active=1 (a player's page, never a monitor): counted as demand for `vsm oracle --on-demand`
 //!   GET  /api/market/:pk                  one market, public view
-//!   POST /api/market/:pk/bet              {commitment} -> {job, position}   FIFO, one bet at a time
-//!   GET  /api/jobs/:id                    {stage, landed, total, position, error}
+//!   GET  /api/market/:pk/tickets          its tickets, newest first; `house` marks the house's seeds (cached 4 s)
+//!   POST /api/market/:pk/bet              {commitment, mode, owner} -> {job, position}
+//!        mode "fast" (default): one transaction paid from `owner`'s own token account, which the
+//!        relayer moves as the delegate the wallet approved. Refusals carry a code: "wallet" (no
+//!        owner), "owner" (not an address), "locked", "approve", "funds". mode "max": the STARK path,
+//!        FIFO, one at a time, paid from the pool.
+//!   GET  /api/jobs/:id                    {stage, landed, total, position, error, code, signature, slow}
+//!        slow: the last thing on this bet's way that took over 2 s (an RPC call and how long), or null
+//!   POST /api/play/start                  {owner} -> {ready, tx?, token_account, balance, allowance, grant: {mint, approve}}
+//!        what the wallet still needs to play; `tx` (base64, signed by the relayer) only when the
+//!        wallet has an approval to sign
+//!   POST /api/play/transfer               {owner, to, amount} -> {tx, token_account, to_account, amount, balance, creates_account}
+//!        the owner's play dollars to another wallet: a transaction for the owner to sign (the relayer pays)
+//!   POST /api/play/submit                 {tx} -> {signature, balance, allowance}   only a transaction issued above
+//!   GET  /api/play/balance?owner=         {token_account, exists, balance, allowance, ready}   (cached 5 s)
+//!   GET  /api/price?asset=                {asset, usd, ts, source}: the oracle's last reading when fresh
+//!   GET  /api/price/history?asset=&from=&to=   {asset, points, source}: the oracle's readings in range
 //!   GET  /api/tickets/:c?market=<pk>      {state, key_hash}
 //!   POST /api/destination                 {owner} -> {destination}   the owner's token account of the pool mint
 //!   POST /api/tickets/:c/reveal           {market, side, salt, key_hash} -> {tx}
 //!   POST /api/tickets/:c/claim            {market, destination, vk, sig} -> {tx}
 //!   POST /api/tickets/:c/refund           {market, side, salt, key_hash, destination, vk, sig} -> {tx}
 //!   POST /api/tickets/:c/autocollect      {market, round, ciphertext} -> {ok}   a payout bundle
-//!        timelock-encrypted (drand quicknet, tlock) to the market's close; bot/autocollect.mjs
-//!        opens it after the round, reveals a winner and claims. Nobody can open it before.
+//!        timelock-encrypted (drand quicknet, tlock) to the moment the market is decided;
+//!        bot/autocollect.mjs opens it then, reveals a winner and claims. Nobody can open it before.
 //!   GET  /api/tickets/:c/autocollect      {state: none|waiting|revealed|paid|lost|failed, ...}
 //!
 //! Every action runs the `vsm` binary next to this one, so the app and the CLI
@@ -25,10 +49,13 @@
 //! `vsm bet --progress-json` prints from the real staged-verification loop.
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use solana_sdk::pubkey::Pubkey;
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -39,6 +66,27 @@ const BET_SECS: i64 = 13 * 60;
 const MAX_BODY: usize = 24 * 1024;
 /// A payout bundle (vk + Falcon signature + reveal secrets) armored by tlock is ~6 KiB.
 const MAX_CIPHERTEXT: usize = 16 * 1024;
+/// A fast bet needs a few seconds to land before the round locks.
+const LOCK_GUARD_SECS: i64 = 4;
+/// How long a `play/start` transaction may come back signed.
+const ISSUED_TTL: Duration = Duration::from_secs(180);
+/// The oracle's last reading answers /api/price while it is this fresh.
+const PRICE_FRESH_SECS: i64 = 120;
+const MARKETS_KEY: &str = "markets";
+/// How long a ticket list and a wallet's play balance are reused. A bet, an approval
+/// or a payout through this node drops what it changed at once.
+const TICKETS_TTL: Duration = Duration::from_secs(4);
+const PLAY_TTL: Duration = Duration::from_secs(5);
+/// A player's page is written to the `demand` file at most this often.
+const DEMAND_WRITE_SECS: i64 = 3;
+/// The caps on new-wallet setups count the last hour.
+const SETUP_WINDOW_SECS: i64 = 3600;
+/// On the way of a bet, anything slower than this is said in the job (`slow`).
+const SLOW_SECS: f64 = 2.0;
+/// What `vsm` writes on stderr for an RPC call over two seconds.
+const SLOW_RPC: &str = "slow rpc: ";
+/// How old a cached reply may be and still stand in for one that is late or failed.
+const STALE: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 struct Job {
@@ -51,8 +99,18 @@ struct Job {
     /// The one transaction of a fast bet, once it landed.
     signature: Option<String>,
     fast: bool,
+    /// The wallet whose token account pays a fast bet.
+    owner: Option<String>,
+    /// Why a bet was refused, when `vsm` said: locked | approve | funds | failed.
+    code: Option<String>,
+    /// What a ticket costs, read by this node just before a wallet bet: `vsm bet` is
+    /// handed it and reads nothing again before it sends.
+    ticket: Option<u64>,
+    /// The last thing on this bet's way that took over two seconds.
+    slow: Option<String>,
 }
 
+#[derive(Default)]
 struct Node {
     vsm: PathBuf,
     dist: Option<PathBuf>,
@@ -61,21 +119,53 @@ struct Node {
     jobs: Mutex<HashMap<String, Job>>,
     queue: Mutex<VecDeque<String>>,
     wake: Condvar,
-    markets_cache: Mutex<Option<(Instant, Value)>>,
-    /// Read-only views (price, price history, ticket lists), keyed by request.
+    /// Read-only views (markets, ticket lists, balances, upstream prices), keyed by request.
     cache: Mutex<HashMap<String, (Instant, Value)>>,
+    /// One refresh per cache key at a time.
+    gates: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The keys being refreshed right now, and whether each was dropped meanwhile.
+    refreshing: Mutex<HashMap<String, bool>>,
+    /// sha256 of the message of every `play/start` or `play/transfer` transaction still
+    /// waiting for its wallet: (when, owner, whether it makes a token account).
+    issued: Mutex<HashMap<String, (Instant, String, bool)>>,
+    prices: Mutex<PriceLog>,
+    /// When a player's page last asked for the markets (unix seconds; 0: never).
+    demand: AtomicI64,
+    /// When that was last written to `demand_file`.
+    demand_saved: AtomicI64,
+    /// The file `vsm oracle --on-demand` reads; None: kept in memory only.
+    demand_file: Option<PathBuf>,
+    /// The new-wallet setups the relayer paid for in the last hour: (when, client address).
+    setups: Mutex<Vec<(i64, Option<String>)>>,
+    setups_per_hour: usize,
+    setups_per_client: usize,
 }
 
 type Reply = (u16, Value);
 
 fn vsm(node: &Node, args: &[&str]) -> Result<String, String> {
     let out = Command::new(&node.vsm).args(args).output().map_err(|e| format!("run vsm: {e}"))?;
+    let err = String::from_utf8_lossy(&out.stderr);
+    // An RPC call that took over two seconds: said in this node's own log, by subcommand.
+    for slow in err.lines().filter_map(slow_of) {
+        eprintln!("vsm {}: {slow}", args.first().unwrap_or(&""));
+    }
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        Err(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("vsm failed").trim().to_string())
+        Err(without_urls(err.lines().rev().find(|l| !l.trim().is_empty() && slow_of(l).is_none()).unwrap_or("vsm failed").trim()))
     }
+}
+
+/// "getAccountInfo took 10.7 s" out of `vsm`'s "slow rpc: getAccountInfo took 10.7 s".
+fn slow_of(line: &str) -> Option<&str> {
+    line.trim().strip_prefix(SLOW_RPC)
+}
+
+/// An error line with every URL taken out. What `vsm` says when it fails goes to the
+/// browser, and an RPC error names the RPC URL, which may carry an API key.
+fn without_urls(line: &str) -> String {
+    line.split(' ').map(|w| if w.contains("://") { "(the RPC)" } else { w }).collect::<Vec<_>>().join(" ")
 }
 
 fn vsm_json(node: &Node, args: &[&str]) -> Reply {
@@ -97,17 +187,21 @@ fn vsm_tx(node: &Node, args: &[&str]) -> Reply {
     }
 }
 
+fn state_dir() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap()).join(".vineland/devnet/sealed")
+}
+
 fn state() -> Value {
-    let p = PathBuf::from(std::env::var("HOME").unwrap()).join(".vineland/devnet/sealed/state.json");
-    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+    std::fs::read(state_dir().join("state.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
 
 fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64
 }
 
+/// A base58 string that decodes to exactly 32 bytes.
 fn is_pubkey(s: &str) -> bool {
-    (32..=44).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() && !"0OIl".contains(c))
+    s.len() <= 44 && s.parse::<Pubkey>().is_ok()
 }
 fn is_hex(s: &str, bytes: usize) -> bool {
     s.len() == bytes * 2 && s.chars().all(|c| c.is_ascii_hexdigit())
@@ -127,32 +221,200 @@ fn field<'a>(b: &'a Value, k: &str, ok: impl Fn(&str) -> bool) -> Result<&'a str
 }
 
 fn markets(node: &Node) -> Reply {
-    if let Some((at, v)) = node.markets_cache.lock().unwrap().as_ref() {
-        if at.elapsed() < Duration::from_secs(5) {
-            return (200, v.clone());
-        }
-    }
-    let (code, v) = vsm_json(node, &["markets"]);
-    if code == 200 {
-        *node.markets_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
-    }
-    (code, v)
+    cached(node, MARKETS_KEY.into(), Duration::from_secs(2), || vsm_json(node, &["markets", "--recent", "12"]))
 }
 
-/// A successful reply for `key`, reused for `ttl`; errors are never cached.
-fn cached(node: &Node, key: String, ttl: Duration, f: impl FnOnce() -> Reply) -> Reply {
-    if let Some((at, v)) = node.cache.lock().unwrap().get(&key) {
-        if at.elapsed() < ttl {
-            return (200, v.clone());
+/// A player's page asked for the markets at `t`: remembered, and written for the
+/// rounds oracle at most once every DEMAND_WRITE_SECS. True when the file was written.
+fn stamp_demand(node: &Node, t: i64) -> bool {
+    node.demand.fetch_max(t, Ordering::Relaxed);
+    let Some(path) = &node.demand_file else { return false };
+    let saved = node.demand_saved.load(Ordering::Relaxed);
+    // one writer a turn: whoever moves `demand_saved` on
+    if t - saved < DEMAND_WRITE_SECS || node.demand_saved.compare_exchange(saved, t, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return false;
+    }
+    let tmp = path.with_extension("tmp");
+    match std::fs::write(&tmp, t.to_string()).and_then(|_| std::fs::rename(&tmp, path)) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("vsm-node: {}: {e}", path.display());
+            false
         }
     }
-    let (code, v) = f();
-    if code == 200 {
-        let mut c = node.cache.lock().unwrap();
-        c.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
-        c.insert(key, (Instant::now(), v.clone()));
+}
+
+/// What /api/health says about the rounds engine. `status` is the oracle's rounds.json
+/// (None: no oracle has run here), `demand` when a player's page last asked (0: never).
+fn rounds_view(status: Option<&Value>, demand: i64, t: i64) -> Value {
+    let age = |at: i64| (at > 0).then(|| (t - at).max(0));
+    json!({
+        "round_secs": status.map(|s| s["round_secs"].clone()),
+        "on_demand": status.is_some_and(|s| s["on_demand"] == true),
+        "demand_age": age(demand),
+        "tick_age": status.and_then(|s| s["ts"].as_i64()).and_then(age),
+    })
+}
+
+/// Makes room for one more new-wallet setup at `t` under the hourly caps, and counts
+/// it. False when either cap is reached: nothing is counted then.
+fn reserve_setup(node: &Node, client: Option<&str>, t: i64) -> bool {
+    let mut s = node.setups.lock().unwrap();
+    if !setups_fit(node, &mut s, client, t) {
+        return false;
     }
-    (code, v)
+    s.push((t, client.map(String::from)));
+    true
+}
+
+/// A setup counted by `reserve_setup` that the relayer did not pay for after all.
+fn release_setup(node: &Node, client: Option<&str>, t: i64) {
+    let mut s = node.setups.lock().unwrap();
+    if let Some(i) = s.iter().position(|(at, who)| *at == t && who.as_deref() == client) {
+        s.remove(i);
+    }
+}
+
+fn setups_fit(node: &Node, s: &mut Vec<(i64, Option<String>)>, client: Option<&str>, t: i64) -> bool {
+    s.retain(|(at, _)| t - at < SETUP_WINDOW_SECS);
+    s.len() < node.setups_per_hour && client.is_none_or(|c| s.iter().filter(|(_, who)| who.as_deref() == Some(c)).count() < node.setups_per_client)
+}
+
+fn busy() -> Reply {
+    refused(429, "busy", "Too many new wallets are being set up right now, try again in a little while.")
+}
+
+/// A successful reply for `key`, reused for `ttl`. One caller refreshes it at a
+/// time; meanwhile the others get the last good reply if it is under a minute old
+/// (a rate-limited RPC can hold a refresh for ten seconds, and a countdown page
+/// polls every few), or wait for the new one. Errors are never cached; when a
+/// refresh fails on our side, the last good reply stands in for up to a minute.
+/// A reply read while its key was dropped (`forget`) is handed to its caller and not
+/// kept: it may have left the chain before the change that dropped it.
+/// Nothing that moves money trusts these: a bet reads the market and the wallet
+/// itself, past this cache.
+fn cached(node: &Node, key: String, ttl: Duration, f: impl FnOnce() -> Reply) -> Reply {
+    let fresh = || node.cache.lock().unwrap().get(&key).filter(|(at, _)| at.elapsed() < ttl).map(|(_, v)| v.clone());
+    if let Some(v) = fresh() {
+        return (200, v);
+    }
+    let gate = {
+        let mut gates = node.gates.lock().unwrap();
+        if gates.len() > 4096 {
+            gates.retain(|_, g| Arc::strong_count(g) > 1);
+        }
+        gates.entry(key.clone()).or_default().clone()
+    };
+    let _one = match gate.try_lock() {
+        Ok(held) => held,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => {
+            let last = node.cache.lock().unwrap().get(&key).filter(|(at, _)| at.elapsed() < STALE).map(|(_, v)| v.clone());
+            if let Some(v) = last {
+                return (200, v);
+            }
+            gate.lock().unwrap_or_else(|e| e.into_inner())
+        }
+    };
+    if let Some(v) = fresh() {
+        return (200, v);
+    }
+    node.refreshing.lock().unwrap().insert(key.clone(), false);
+    let (code, v) = f();
+    let mut c = node.cache.lock().unwrap();
+    let dropped = node.refreshing.lock().unwrap().remove(&key).unwrap_or(true);
+    if code == 200 {
+        if !dropped {
+            c.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
+            c.insert(key, (Instant::now(), v.clone()));
+        }
+        return (200, v);
+    }
+    match c.get(&key) {
+        Some((at, last)) if code >= 500 && at.elapsed() < STALE => (200, last.clone()),
+        _ => (code, v),
+    }
+}
+
+/// The next request for a key `which` names reads it again, and so does the one after
+/// a refresh that is under way now. Lock order: `cache` before `refreshing`.
+fn drop_cached(node: &Node, which: impl Fn(&str) -> bool) {
+    let mut c = node.cache.lock().unwrap();
+    c.retain(|k, _| !which(k));
+    node.refreshing.lock().unwrap().iter_mut().filter(|(k, _)| which(k)).for_each(|(_, dropped)| *dropped = true);
+}
+
+fn forget(node: &Node, key: &str) {
+    drop_cached(node, |k| k == key);
+}
+
+/// The oracle's price readings (prices.jsonl: {asset, ts, usd, src} a line), read
+/// a piece at a time: only what was appended since the last look, at most every 2 s.
+#[derive(Default)]
+struct PriceLog {
+    /// prices.jsonl in the state directory, unless `--prices` names another file.
+    path: Option<PathBuf>,
+    offset: u64,
+    /// The end of the file when it did not end a line (a write in progress).
+    rest: Vec<u8>,
+    looked: Option<Instant>,
+    /// Per asset, by time: (ts, usd, src).
+    readings: HashMap<String, Vec<(i64, f64, String)>>,
+}
+
+impl PriceLog {
+    fn refresh(&mut self) {
+        if self.looked.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let path = self.path.clone().unwrap_or_else(|| state_dir().join("prices.jsonl"));
+        let Ok(mut f) = std::fs::File::open(path) else { return };
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < self.offset {
+            // the file was replaced: start over
+            *self = PriceLog { path: self.path.take(), looked: self.looked, ..Default::default() };
+        }
+        if len == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut bytes = std::mem::take(&mut self.rest);
+        if f.take(len - self.offset).read_to_end(&mut bytes).is_err() {
+            self.rest = bytes;
+            return;
+        }
+        self.offset = len;
+        let complete = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+        self.rest = bytes.split_off(complete);
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
+            let (Some(asset), Some(ts), Some(usd)) = (v["asset"].as_str(), v["ts"].as_i64(), v["usd"].as_f64()) else { continue };
+            self.add(asset, ts, usd, v["src"].as_str().unwrap_or("oracle"));
+        }
+    }
+
+    /// Readings mostly arrive in order; a backfilled one is put where its time says.
+    fn add(&mut self, asset: &str, ts: i64, usd: f64, src: &str) {
+        let v = self.readings.entry(asset.to_string()).or_default();
+        let at = v.partition_point(|(t, _, _)| *t < ts);
+        if v.get(at).is_some_and(|(t, _, _)| *t == ts) {
+            v[at] = (ts, usd, src.to_string());
+        } else {
+            v.insert(at, (ts, usd, src.to_string()));
+        }
+        if v.len() > 6000 {
+            v.drain(..1000);
+        }
+    }
+
+    fn last(&self, asset: &str) -> Option<(i64, f64, String)> {
+        self.readings.get(asset).and_then(|v| v.last().cloned())
+    }
+
+    fn range(&self, asset: &str, from: i64, to: i64) -> Vec<(i64, f64, String)> {
+        let Some(v) = self.readings.get(asset).filter(|_| from <= to) else { return vec![] };
+        v[v.partition_point(|(t, _, _)| *t < from)..v.partition_point(|(t, _, _)| *t <= to)].to_vec()
+    }
 }
 
 const ASSETS: [&str; 3] = ["SOL", "BTC", "ETH"];
@@ -172,6 +434,16 @@ fn price(node: &Node, asset: Option<String>) -> Reply {
         Ok(a) => a,
         Err(r) => return r,
     };
+    // The oracle's own last reading while it is fresh, so the page shows the price the
+    // rounds settle on; the upstream source otherwise.
+    let own = {
+        let mut log = node.prices.lock().unwrap();
+        log.refresh();
+        log.last(&a)
+    };
+    if let Some((ts, usd, src)) = own.filter(|(ts, _, _)| now() - ts < PRICE_FRESH_SECS) {
+        return (200, json!({"asset": a, "usd": usd, "ts": ts, "source": src}));
+    }
     cached(node, format!("price:{a}"), Duration::from_secs(15), || vsm_json(node, &["price", "--asset", &a]))
 }
 
@@ -186,9 +458,23 @@ fn price_history(node: &Node, asset: Option<String>, from: Option<String>, to: O
     if from <= 0 || from >= to || to - from > 7200 {
         return (400, json!({"error": "need 0 < from < to and a window of at most 7200 s"}));
     }
+    // The oracle's readings whenever it has any in the range.
+    let own = {
+        let mut log = node.prices.lock().unwrap();
+        log.refresh();
+        log.range(&a, from, to)
+    };
+    if let Some((_, _, src)) = own.last() {
+        let points: Vec<(i64, f64)> = own.iter().map(|(ts, usd, _)| (*ts, *usd)).collect();
+        return (200, json!({"asset": a, "points": points, "source": src}));
+    }
     cached(node, format!("hist:{a}:{}:{}", from / 60, to / 60), Duration::from_secs(60), || {
         vsm_json(node, &["price-history", "--asset", &a, "--from", &from.to_string(), "--to", &to.to_string()])
     })
+}
+
+fn refused(status: u16, code: &str, error: &str) -> Reply {
+    (status, json!({"error": error, "code": code}))
 }
 
 fn queue_bet(node: &Arc<Node>, pk: &str, body: &Value) -> Reply {
@@ -196,34 +482,66 @@ fn queue_bet(node: &Arc<Node>, pk: &str, body: &Value) -> Reply {
         Ok(c) => c.to_lowercase(),
         Err(r) => return r,
     };
-    let (code, m) = vsm_json(node, &["status", "--market", pk, "--json", "--public"]);
-    if code != 200 {
-        return (code, m);
-    }
-    if m["phase"] != "open" {
-        return (409, json!({"error": "this market is closed for bets"}));
-    }
-    let close_ts = m["close_ts"].as_i64().unwrap_or(0);
-    // "fast" (default): one transaction, starts now. "max": the STARK path, queued.
+    // "fast" (default): one transaction from the bettor's own wallet, starts now.
+    // "max": the STARK path, queued, paid from the pool.
     let fast = match body["mode"].as_str() {
         None | Some("fast") => true,
         Some("max") => false,
         Some(_) => return (400, json!({"error": "mode must be \"fast\" or \"max\""})),
     };
-    if fast {
-        if now() + 30 > close_ts {
-            return (409, json!({"error": "too late to bet on this market; bet on the next one", "close_ts": close_ts}));
+    let owner = match (&body["owner"], fast) {
+        (_, false) => None,
+        (Value::Null, true) => return refused(400, "wallet", "Connect a wallet to play"),
+        (Value::String(o), true) if is_pubkey(o) => Some(o.clone()),
+        (_, true) => return refused(400, "owner", "That wallet address is not valid"),
+    };
+    // The market and, for a wallet bet, the wallet's play account: read side by side,
+    // so the bettor waits for one round trip, not two. `vsm bet` does not read them again.
+    let reading = Instant::now();
+    let ((code, m), wallet) = std::thread::scope(|sc| {
+        let wallet = owner.as_ref().map(|o| sc.spawn(move || vsm_json(node, &["play-balance", "--owner", o])));
+        let market = vsm_json(node, &["status", "--market", pk, "--json", "--public"]);
+        (market, wallet.map(|h| h.join().unwrap_or((500, json!({"error": "balance check failed"})))))
+    });
+    let read_secs = reading.elapsed().as_secs_f64();
+    let slow = (read_secs > SLOW_SECS).then(|| format!("the reads before the bet took {read_secs:.1} s"));
+    if let Some(slow) = &slow {
+        eprintln!("bet {c}: {slow}");
+    }
+    if code != 200 {
+        return (code, m);
+    }
+    let close_ts = m["close_ts"].as_i64().unwrap_or(0);
+    if let (Some(owner), Some((code, w))) = (owner, wallet) {
+        if m["phase"] != "open" || now() + LOCK_GUARD_SECS > close_ts {
+            return (409, json!({"error": "This round just locked", "code": "locked", "close_ts": close_ts}));
+        }
+        if code != 200 {
+            return (code, w);
+        }
+        // The program checks all of this again when the transaction runs; said here so the
+        // page knows at once and nothing is sent that would be refused.
+        let ticket = m["ticket_amount"].as_u64().unwrap_or(u64::MAX);
+        if w["allowance"].as_u64().unwrap_or(0) < ticket {
+            return refused(409, "approve", "Approve play in your wallet to bet");
+        }
+        if w["balance"].as_u64().unwrap_or(0) < ticket {
+            return refused(409, "funds", "You are out of play dollars");
         }
         let mut jobs = node.jobs.lock().unwrap();
         if jobs.values().any(|j| j.commitment == c && j.error.is_none()) {
             return (409, json!({"error": "this commitment is already placed"}));
         }
         let id = format!("{:016x}", rand_u64());
-        jobs.insert(id.clone(), Job { market: pk.into(), commitment: c, stage: "opening".into(), fast: true, ..Default::default() });
+        let ticket = m["ticket_amount"].as_u64();
+        jobs.insert(id.clone(), Job { market: pk.into(), commitment: c, stage: "opening".into(), fast: true, owner: Some(owner), ticket, slow, ..Default::default() });
         drop(jobs);
         let (n, job) = (node.clone(), id.clone());
-        std::thread::spawn(move || run_job(&n, &job, true));
+        std::thread::spawn(move || run_job(&n, &job));
         return (200, json!({ "job": id, "position": 0, "mode": "fast" }));
+    }
+    if m["phase"] != "open" {
+        return (409, json!({"error": "this market is closed for bets"}));
     }
     let mut q = node.queue.lock().unwrap();
     let mut jobs = node.jobs.lock().unwrap();
@@ -256,58 +574,95 @@ fn worker(node: Arc<Node>) {
             }
             q.pop_front().unwrap()
         };
-        run_job(&node, &id, false);
+        run_job(&node, &id);
     }
 }
 
-/// Runs one `vsm bet` for a job and mirrors its progress lines into the job.
-fn run_job(node: &Node, id: &str, fast: bool) {
-    let job = node.jobs.lock().unwrap()[id].clone();
-        let set = |f: &dyn Fn(&mut Job)| f(node.jobs.lock().unwrap().get_mut(id).unwrap());
-        set(&|j| j.stage = "opening".into());
-        let mut args = vec!["bet", "--market", &job.market, "--commitment", &job.commitment, "--progress-json"];
-        if fast {
-            args.push("--fast");
+/// The arguments of the `vsm bet` that places `job`.
+fn bet_args(job: &Job) -> Vec<String> {
+    let mut args: Vec<String> = ["bet", "--market", &job.market, "--commitment", &job.commitment, "--progress-json"].map(String::from).to_vec();
+    if job.fast {
+        args.push("--fast".into());
+    }
+    if let Some(owner) = &job.owner {
+        args.extend(["--owner".into(), owner.clone()]);
+        // read by this node a moment ago: `vsm bet` then reads no account before it sends
+        if let Some(ticket) = job.ticket.filter(|_| job.fast) {
+            args.extend(["--ticket-amount".into(), ticket.to_string()]);
         }
-        let child = Command::new(&node.vsm)
-            .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                set(&|j| (j.stage, j.error) = ("failed".into(), Some(format!("run vsm: {e}"))));
-                return;
+    }
+    args
+}
+
+/// What a bet changed, read again on the next request: the pot, the market's ticket
+/// list and the wallet's balance.
+fn bet_changed(node: &Node, job: &Job) {
+    let play = job.owner.as_ref().map(|o| format!("play:{o}"));
+    let tickets = format!("tickets:{}", job.market);
+    drop_cached(node, |k| k == MARKETS_KEY || k == tickets || Some(k) == play.as_deref());
+}
+
+/// Runs one `vsm bet` for a job and mirrors its progress lines into the job.
+fn run_job(node: &Node, id: &str) {
+    let job = node.jobs.lock().unwrap()[id].clone();
+    let set = |f: &dyn Fn(&mut Job)| f(node.jobs.lock().unwrap().get_mut(id).unwrap());
+    set(&|j| j.stage = "opening".into());
+    let child = Command::new(&node.vsm).args(bet_args(&job)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            set(&|j| (j.stage, j.error) = ("failed".into(), Some(format!("run vsm: {e}"))));
+            return;
+        }
+    };
+    let (stdout, stderr) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let err = std::thread::scope(|sc| {
+        // stderr is read as it comes: a slow RPC call shows in the job while the bet goes on.
+        let err_reader = sc.spawn(|| {
+            let (mut reader, mut all, mut line) = (BufReader::new(stderr), String::new(), Vec::new());
+            while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line).into_owned();
+                match slow_of(&text) {
+                    Some(slow) => {
+                        eprintln!("bet {}: {slow}", job.commitment);
+                        set(&|j| j.slow = Some(slow.to_string()));
+                    }
+                    None => all.push_str(&text),
+                }
+                line.clear();
             }
-        };
-        let stderr = child.stderr.take().unwrap();
-        let err_reader = std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = BufReader::new(stderr).read_to_string(&mut s);
-            s
+            all
         });
-        for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(p) = serde_json::from_str::<Value>(&line) else { continue };
             let stage = p["stage"].as_str().unwrap_or("").to_string();
             let (landed, total) = (p["landed"].as_u64().unwrap_or(0) as usize, p["total"].as_u64().unwrap_or(0) as usize);
             let sig = p["signature"].as_str().map(String::from);
+            let code = p["code"].as_str().map(String::from);
+            if stage == "done" {
+                // before the page can see "done": what it asks for next is read anew
+                bet_changed(node, &job);
+            }
             set(&|j| {
                 j.stage = stage.clone();
                 if sig.is_some() {
                     j.signature = sig.clone();
+                }
+                if code.is_some() {
+                    j.code = code.clone();
                 }
                 if total > 0 {
                     (j.landed, j.total) = (landed, total);
                 }
             });
         }
-        let err = err_reader.join().unwrap_or_default();
-        if !child.wait().map(|s| s.success()).unwrap_or(false) {
-            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("bet failed").trim().to_string();
-            set(&|j| (j.stage, j.error) = ("failed".into(), Some(last.clone())));
-        }
-        node.markets_cache.lock().unwrap().take();
+        err_reader.join().unwrap_or_default()
+    });
+    if !child.wait().map(|s| s.success()).unwrap_or(false) {
+        let last = without_urls(err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("bet failed").trim());
+        set(&|j| (j.stage, j.error) = ("failed".into(), Some(last.clone())));
+    }
+    bet_changed(node, &job);
 }
 
 /// Lock order everywhere: `queue` before `jobs`.
@@ -320,8 +675,8 @@ fn job_view(node: &Node, id: &str) -> Reply {
         200,
         json!({
             "stage": j.stage, "landed": j.landed, "total": j.total, "error": j.error,
-            "commitment": j.commitment, "market": j.market, "signature": j.signature,
-            "mode": if j.fast { "fast" } else { "max" },
+            "commitment": j.commitment, "market": j.market, "signature": j.signature, "code": j.code,
+            "slow": j.slow, "mode": if j.fast { "fast" } else { "max" },
             "position": position.map(|p| p + usize::from(running)),
         }),
     )
@@ -333,9 +688,18 @@ fn reveal(node: &Node, c: &str, b: &Value) -> Reply {
         let side = side_of(&b["side"]).ok_or((400, json!({"error": "side must be 0, 1, \"no\" or \"yes\""})))?;
         let salt = field(b, "salt", |s| is_hex(s, 32))?;
         let kh = field(b, "key_hash", |s| is_hex(s, 32))?;
-        Ok(vsm_tx(node, &["reveal", "--market", m, "--commitment", c, "--side", side, "--salt", salt, "--key-hash", kh]))
+        let reply = vsm_tx(node, &["reveal", "--market", m, "--commitment", c, "--side", side, "--salt", salt, "--key-hash", kh]);
+        changed(node, m, false);
+        Ok(reply)
     })();
     r.unwrap_or_else(|e| e)
+}
+
+/// A ticket of `market` was just revealed or paid: its list, the markets and (after
+/// a payout) every wallet's balance are read again on the next request.
+fn changed(node: &Node, market: &str, paid: bool) {
+    let tickets = format!("tickets:{market}");
+    drop_cached(node, |k| k == MARKETS_KEY || k == tickets || (paid && k.starts_with("play:")));
 }
 
 fn pay(node: &Node, c: &str, b: &Value, refund: bool) -> Reply {
@@ -351,7 +715,9 @@ fn pay(node: &Node, c: &str, b: &Value, refund: bool) -> Reply {
             let kh = field(b, "key_hash", |s| is_hex(s, 32))?;
             args.extend(["--side", side, "--salt", salt, "--key-hash", kh]);
         }
-        Ok(vsm_tx(node, &args))
+        let reply = vsm_tx(node, &args);
+        changed(node, m, true);
+        Ok(reply)
     })();
     r.unwrap_or_else(|e| e)
 }
@@ -362,6 +728,137 @@ fn destination(node: &Node, b: &Value) -> Reply {
             Ok(out) => (200, json!({"token_account": out.trim()})),
             Err(e) => (502, json!({ "error": e })),
         },
+        Err(r) => r,
+    }
+}
+
+/// sha256 of a wire transaction's message. Legacy wire format: a compact-u16 count of
+/// signatures (one byte under 128), the signatures, then the message.
+fn message_hash(tx_b64: &str) -> Option<String> {
+    use base64::Engine;
+    let wire = base64::engine::general_purpose::STANDARD.decode(tx_b64.trim()).ok()?;
+    let n = *wire.first()? as usize;
+    if n == 0 || n >= 0x80 || wire.len() <= 1 + 64 * n {
+        return None;
+    }
+    Some(hex::encode(Sha256::digest(&wire[1 + 64 * n..])))
+}
+
+fn owner_of(v: Option<&str>) -> Result<String, Reply> {
+    match v {
+        Some(o) if is_pubkey(o) => Ok(o.to_string()),
+        Some(_) => Err(refused(400, "owner", "That wallet address is not valid")),
+        None => Err(refused(400, "wallet", "Connect a wallet to play")),
+    }
+}
+
+/// Remembers a transaction handed to a wallet to sign, by the hash of its message:
+/// only such a transaction is ever sent by `play_submit`. `setup`: landing it makes a
+/// token account the relayer pays for.
+fn issue(node: &Node, v: &Value, owner: &str, setup: bool) {
+    if let Some(hash) = v["tx"].as_str().and_then(message_hash) {
+        let mut issued = node.issued.lock().unwrap();
+        issued.retain(|_, (at, _, _)| at.elapsed() < ISSUED_TTL);
+        issued.insert(hash, (Instant::now(), owner.to_string(), setup));
+    }
+}
+
+/// Whether a new-wallet setup would still fit under the caps at `t`. Counts nothing:
+/// a setup is counted when its transaction is sent (`play_submit`), so asking for one
+/// and never signing it uses up nobody's room.
+fn setup_fits(node: &Node, client: Option<&str>, t: i64) -> bool {
+    setups_fit(node, &mut node.setups.lock().unwrap(), client, t)
+}
+
+/// What the wallet still needs before it can bet from its own token account. When
+/// that includes its approval, the transaction to sign is remembered (`issue`). A
+/// wallet with no token account yet is a new-wallet setup: refused with 429 "busy"
+/// once the hourly caps are reached, before the wallet is asked to sign anything.
+fn play_start(node: &Node, b: &Value, client: Option<&str>) -> Reply {
+    let owner = match owner_of(b["owner"].as_str()) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    let (code, mut v) = vsm_json(node, &["play-start", "--owner", &owner]);
+    if code != 200 {
+        return (code, v);
+    }
+    let setup = v["exists"] == false;
+    if setup && !setup_fits(node, client, now()) {
+        return busy();
+    }
+    issue(node, &v, &owner, setup);
+    forget(node, &format!("play:{owner}"));
+    if let Some(o) = v.as_object_mut() {
+        o.remove("exists");
+    }
+    (200, v)
+}
+
+/// A transfer of the owner's play dollars to another wallet, for the owner to sign.
+/// Remembered like a `play/start` transaction, and sent through `play/submit`. One
+/// that makes the recipient's token account counts as a new-wallet setup.
+fn play_transfer(node: &Node, b: &Value, client: Option<&str>) -> Reply {
+    let owner = match owner_of(b["owner"].as_str()) {
+        Ok(o) => o,
+        Err(r) => return r,
+    };
+    let Some(to) = b["to"].as_str().filter(|t| is_pubkey(t)) else { return refused(400, "to", "That destination address is not valid") };
+    let Some(amount) = b["amount"].as_u64().filter(|a| *a > 0) else { return refused(400, "amount", "The amount must be a whole number above zero") };
+    match vsm(node, &["play-transfer", "--owner", &owner, "--to", to, "--amount", &amount.to_string()]) {
+        Ok(out) => match serde_json::from_str::<Value>(&out) {
+            Ok(v) => {
+                let setup = v["creates_account"] == true;
+                if setup && !setup_fits(node, client, now()) {
+                    return busy();
+                }
+                issue(node, &v, &owner, setup);
+                (200, v)
+            }
+            Err(e) => (500, json!({"error": format!("vsm output: {e}")})),
+        },
+        Err(e) if e.contains("that many play dollars") => refused(409, "funds", "You do not have that many play dollars"),
+        Err(e) if e.contains("already holds") || e.contains("not a token account") => refused(400, "to", &e),
+        Err(e) => (502, json!({"error": e, "code": "failed"})),
+    }
+}
+
+/// Sends a `play/start` transaction the wallet signed. Its message must be one this
+/// node issued in the last three minutes, byte for byte; `vsm` then checks every
+/// signature before it sends. A transaction that sets up a new wallet is counted
+/// against the hourly caps here, where the relayer pays: over a cap it is not sent.
+fn play_submit(node: &Node, b: &Value, client: Option<&str>) -> Reply {
+    let Some(tx) = b["tx"].as_str().filter(|t| t.len() <= 2048) else { return refused(400, "tx", "missing or malformed tx") };
+    let Some(hash) = message_hash(tx) else { return refused(400, "tx", "tx is not a transaction") };
+    let issued = node.issued.lock().unwrap().get(&hash).filter(|(at, _, _)| at.elapsed() < ISSUED_TTL).map(|(_, owner, setup)| (owner.clone(), *setup));
+    let Some((owner, setup)) = issued else { return refused(409, "expired", "This approval expired. Start again.") };
+    let t = now();
+    if setup && !reserve_setup(node, client, t) {
+        return busy();
+    }
+    let sent = vsm(node, &["play-submit", "--tx", tx.trim(), "--owner", &owner, "--cosign"]);
+    if setup && sent.is_err() {
+        release_setup(node, client, t);
+    }
+    match sent {
+        Ok(out) => {
+            node.issued.lock().unwrap().remove(&hash);
+            // The owner's balance changed, and after a transfer someone else's too.
+            drop_cached(node, |k| k.starts_with("play:"));
+            match serde_json::from_str::<Value>(&out) {
+                Ok(v) => (200, json!({"signature": v["signature"], "balance": v["balance"], "allowance": v["allowance"]})),
+                Err(e) => (500, json!({"error": format!("vsm output: {e}")})),
+            }
+        }
+        Err(e) if e.contains("not signed") || e.contains("does not match") => refused(400, "unsigned", "The wallet did not sign this transaction"),
+        Err(e) if e.contains("expired") => refused(409, "expired", "This approval expired. Start again."),
+        Err(e) => (502, json!({"error": e, "code": "failed"})),
+    }
+}
+
+fn play_balance(node: &Node, owner: Option<String>) -> Reply {
+    match owner_of(owner.as_deref()) {
+        Ok(o) => cached(node, format!("play:{o}"), PLAY_TTL, || vsm_json(node, &["play-balance", "--owner", &o])),
         Err(r) => r,
     }
 }
@@ -432,7 +929,19 @@ fn health(node: &Node) -> Reply {
     let waiting = node.queue.lock().unwrap().len();
     let running = node.jobs.lock().unwrap().values().any(|j| !matches!(j.stage.as_str(), "queued" | "done" | "failed"));
     let queue = waiting + usize::from(running);
-    (200, json!({"ok": true, "program": vineland_client::market::MARKET_ID.to_string(), "queue": queue, "unspent_notes": unspent}))
+    // `now`: this node's clock, for the page's countdowns (a browser's clock can be minutes off).
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+    // The rounds engine, as the oracle's own status file tells it: the page can tell
+    // "waking up" (on demand, a fresh demand, a recent tick) from "engine off".
+    let status: Option<Value> = std::fs::read(state_dir().join("rounds.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let rounds = rounds_view(status.as_ref(), node.demand.load(Ordering::Relaxed), clock as i64);
+    (
+        200,
+        json!({
+            "ok": true, "now": clock, "program": vineland_client::market::MARKET_ID.to_string(), "queue": queue,
+            "unspent_notes": unspent, "rounds": rounds,
+        }),
+    )
 }
 
 fn rand_u64() -> u64 {
@@ -512,6 +1021,9 @@ fn handle(node: Arc<Node>, mut req: Request) {
     }
     let body: Value = if raw.is_empty() { Value::Null } else { serde_json::from_slice(&raw).unwrap_or(Value::Null) };
     let q = |k: &str| query.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}=")).map(String::from));
+    // The address Cloudflare saw, when the request came through it: one client of the caps.
+    let client = req.headers().iter().find(|h| h.field.equiv("cf-connecting-ip")).map(|h| h.value.as_str().trim().to_string()).filter(|a| !a.is_empty() && a.len() <= 64);
+    let client = client.as_deref();
     let parts: Vec<&str> = url.trim_start_matches("/api/").trim_end_matches('/').split('/').collect();
     let post = *req.method() == Method::Post;
     if post && !body.is_object() {
@@ -519,11 +1031,17 @@ fn handle(node: Arc<Node>, mut req: Request) {
     }
     let reply = match (req.method(), parts.as_slice()) {
         (Method::Get, ["health"]) => health(&node),
-        (Method::Get, ["markets"]) => markets(&node),
+        (Method::Get, ["markets"]) => {
+            // a player's page says so; the collector, monitors and the docs page do not
+            if q("active").as_deref() == Some("1") {
+                stamp_demand(&node, now());
+            }
+            markets(&node)
+        }
         (Method::Get, ["price"]) => price(&node, q("asset")),
         (Method::Get, ["price", "history"]) => price_history(&node, q("asset"), q("from"), q("to")),
         (Method::Get, ["market", pk, "tickets"]) if is_pubkey(pk) => {
-            cached(&node, format!("tickets:{pk}"), Duration::from_secs(5), || vsm_json(&node, &["tickets", "--market", pk]))
+            cached(&node, format!("tickets:{pk}"), TICKETS_TTL, || vsm_json(&node, &["tickets", "--market", pk]))
         }
         (Method::Get, ["market", pk]) if is_pubkey(pk) => vsm_json(&node, &["status", "--market", pk, "--json", "--public"]),
         (Method::Post, ["market", pk, "bet"]) if is_pubkey(pk) => queue_bet(&node, pk, &body),
@@ -533,6 +1051,10 @@ fn handle(node: Arc<Node>, mut req: Request) {
             None => (400, json!({"error": "?market=<pubkey> required"})),
         },
         (Method::Post, ["destination"]) => destination(&node, &body),
+        (Method::Post, ["play", "start"]) => play_start(&node, &body, client),
+        (Method::Post, ["play", "transfer"]) => play_transfer(&node, &body, client),
+        (Method::Post, ["play", "submit"]) => play_submit(&node, &body, client),
+        (Method::Get, ["play", "balance"]) => play_balance(&node, q("owner")),
         (Method::Post, ["tickets", c, "reveal"]) if is_hex(c, 32) => reveal(&node, &c.to_lowercase(), &body),
         (Method::Post, ["tickets", c, "claim"]) if is_hex(c, 32) => pay(&node, &c.to_lowercase(), &body, false),
         (Method::Post, ["tickets", c, "refund"]) if is_hex(c, 32) => pay(&node, &c.to_lowercase(), &body, true),
@@ -548,26 +1070,395 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1).cloned());
     let bind = arg("--bind").unwrap_or_else(|| "127.0.0.1:8788".into());
+    let count = |f: &str, default: usize| arg(f).map(|n| n.parse().unwrap_or_else(|_| panic!("{f} must be a whole number"))).unwrap_or(default);
     let me = std::env::current_exe().expect("own path");
+    let demand_file = state_dir().join("demand");
+    // a restart does not forget that someone was playing
+    let demand = std::fs::read_to_string(&demand_file).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0);
     let node = Arc::new(Node {
         vsm: me.with_file_name("vsm"),
         dist: arg("--dist").map(PathBuf::from),
         origin: arg("--allow-origin").unwrap_or_else(|| "*".into()),
-        max_queue: arg("--max-queue").map(|n| n.parse().expect("--max-queue")).unwrap_or(6),
-        jobs: Mutex::new(HashMap::new()),
-        queue: Mutex::new(VecDeque::new()),
-        wake: Condvar::new(),
-        markets_cache: Mutex::new(None),
-        cache: Mutex::new(HashMap::new()),
+        max_queue: count("--max-queue", 6),
+        prices: Mutex::new(PriceLog { path: arg("--prices").map(PathBuf::from), ..Default::default() }),
+        demand: AtomicI64::new(demand),
+        demand_saved: AtomicI64::new(demand),
+        demand_file: Some(demand_file),
+        setups_per_hour: count("--setups-per-hour", 60),
+        setups_per_client: count("--setups-per-client", 5),
+        ..Default::default()
     });
     assert!(node.vsm.is_file(), "vsm binary not found next to vsm-node: {}", node.vsm.display());
     let server = Server::http(&bind).unwrap_or_else(|e| panic!("bind {bind}: {e}"));
-    eprintln!("vsm-node on http://{bind}");
+    eprintln!("vsm-node on http://{bind}: at most {} new wallets an hour, {} for one client address", node.setups_per_hour, node.setups_per_client);
     let w = node.clone();
     std::thread::spawn(move || worker(w));
     for req in server.incoming_requests() {
         let n = node.clone();
         // A relayed claim waits on two confirmations; it must not stall status polls.
         std::thread::spawn(move || handle(n, req));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn node() -> Arc<Node> {
+        Arc::new(Node { vsm: PathBuf::from("/nonexistent/vsm"), origin: "*".into(), max_queue: 6, setups_per_hour: 60, setups_per_client: 5, ..Default::default() })
+    }
+
+    #[test]
+    fn an_error_for_the_browser_names_no_url() {
+        let e = "devnet only: cannot reach https://rpc.example/?api-key=SECRET: error sending request for url (https://rpc.example/?api-key=SECRET): timed out";
+        let said = without_urls(e);
+        assert_eq!(said, "devnet only: cannot reach (the RPC) error sending request for url (the RPC) timed out");
+        assert!(!said.contains("SECRET") && !said.contains("rpc.example"));
+        assert_eq!(without_urls("This round just locked"), "This round just locked");
+    }
+
+    #[test]
+    fn a_pubkey_is_32_bytes_of_base58() {
+        assert!(is_pubkey("GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV"));
+        assert!(is_pubkey(&"1".repeat(32)));
+        assert!(!is_pubkey(&"1".repeat(31)));
+        assert!(!is_pubkey("not-a-wallet"));
+        assert!(!is_pubkey(""));
+    }
+
+    #[test]
+    fn a_transaction_is_known_by_its_message_not_its_signatures() {
+        let wire = |sigs: &[[u8; 64]], message: &[u8]| {
+            let mut w = vec![sigs.len() as u8];
+            sigs.iter().for_each(|g| w.extend_from_slice(g));
+            w.extend_from_slice(message);
+            base64::engine::general_purpose::STANDARD.encode(w)
+        };
+        let unsigned = message_hash(&wire(&[[7; 64], [0; 64]], b"the message")).unwrap();
+        assert_eq!(unsigned, hex::encode(Sha256::digest(b"the message")));
+        // the wallet's signature fills its slot: the same message, the same hash
+        assert_eq!(message_hash(&wire(&[[7; 64], [9; 64]], b"the message")).unwrap(), unsigned);
+        // one byte of the message changed: another transaction
+        assert_ne!(message_hash(&wire(&[[7; 64], [9; 64]], b"the massage")).unwrap(), unsigned);
+        assert_eq!(message_hash("AAAA"), None); // no signature slot
+        assert_eq!(message_hash(&wire(&[[7; 64]], b"")), None); // no message
+        assert_eq!(message_hash("not base64 !"), None);
+    }
+
+    #[test]
+    fn a_fast_bet_names_the_wallet_that_pays() {
+        let n = node();
+        let pk = "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV";
+        let c = "ab".repeat(32);
+        let (status, v) = queue_bet(&n, pk, &json!({"commitment": c, "mode": "fast"}));
+        assert_eq!((status, v["code"].as_str()), (400, Some("wallet")));
+        let (status, v) = queue_bet(&n, pk, &json!({"commitment": c}));
+        assert_eq!((status, v["error"].as_str()), (400, Some("Connect a wallet to play")));
+        let (status, v) = queue_bet(&n, pk, &json!({"commitment": c, "mode": "fast", "owner": "not-a-wallet"}));
+        assert_eq!((status, v["code"].as_str()), (400, Some("owner")));
+        let (status, v) = queue_bet(&n, pk, &json!({"commitment": c, "owner": 7}));
+        assert_eq!((status, v["code"].as_str()), (400, Some("owner")));
+        assert!(n.jobs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn only_a_good_answer_is_kept_and_it_stands_in_for_a_failed_refresh() {
+        let n = node();
+        let ttl = Duration::ZERO; // every call refreshes
+        // nothing good yet: the failure is what the caller gets, and it is not kept
+        assert_eq!(cached(&n, "k".into(), ttl, || (502, json!({"error": "rpc"}))).0, 502);
+        assert!(n.cache.lock().unwrap().is_empty());
+        assert_eq!(cached(&n, "k".into(), ttl, || (200, json!(1))), (200, json!(1)));
+        // our own failure: the last good answer
+        assert_eq!(cached(&n, "k".into(), ttl, || (502, json!({"error": "rpc"}))), (200, json!(1)));
+        // the caller's mistake is the caller's to hear
+        assert_eq!(cached(&n, "k".into(), ttl, || (400, json!({"error": "bad"}))).0, 400);
+        // within its time a good answer is not asked for again
+        assert_eq!(cached(&n, "k".into(), Duration::from_secs(60), || panic!("asked again")), (200, json!(1)));
+        forget(&n, "k");
+        assert_eq!(cached(&n, "k".into(), Duration::from_secs(60), || (200, json!(2))), (200, json!(2)));
+    }
+
+    #[test]
+    fn while_one_caller_refreshes_the_others_get_the_last_answer_at_once() {
+        let n = node();
+        assert_eq!(cached(&n, "k".into(), Duration::ZERO, || (200, json!("old"))), (200, json!("old")));
+        let (started, has_started) = std::sync::mpsc::channel::<()>();
+        let (finish, may_finish) = std::sync::mpsc::channel::<()>();
+        let slow = {
+            let n = n.clone();
+            std::thread::spawn(move || {
+                cached(&n, "k".into(), Duration::ZERO, || {
+                    started.send(()).unwrap();
+                    may_finish.recv().unwrap(); // a refresh held up by the RPC
+                    (200, json!("new"))
+                })
+            })
+        };
+        has_started.recv().unwrap();
+        // the refresh is still running: no waiting, and no second refresh
+        assert_eq!(cached(&n, "k".into(), Duration::ZERO, || panic!("a second refresh")), (200, json!("old")));
+        finish.send(()).unwrap();
+        assert_eq!(slow.join().unwrap(), (200, json!("new")));
+        assert_eq!(cached(&n, "k".into(), Duration::from_secs(60), || panic!("asked again")), (200, json!("new")));
+    }
+
+    #[test]
+    fn the_price_log_is_read_as_it_grows() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("vsm-node-prices-{:016x}.jsonl", rand_u64()));
+        let append = |text: &str| std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap().write_all(text.as_bytes()).unwrap();
+        let mut log = PriceLog { path: Some(path.clone()), ..Default::default() };
+        let look = |log: &mut PriceLog| {
+            log.looked = None; // tests do not wait out the 2 s between looks
+            log.refresh();
+        };
+        look(&mut log);
+        assert_eq!(log.last("SOL"), None); // no file yet
+
+        append("{\"asset\":\"SOL\",\"ts\":100,\"usd\":59.5,\"src\":\"coingecko\"}\n");
+        append("{\"asset\":\"BTC\",\"ts\":101,\"usd\":47000.25,\"src\":\"coingecko\"}\n");
+        append("{\"asset\":\"SOL\",\"ts\":140,\"usd\":59.6,"); // a line still being written
+        look(&mut log);
+        assert_eq!(log.last("SOL"), Some((100, 59.5, "coingecko".into())));
+        assert_eq!(log.last("BTC"), Some((101, 47000.25, "coingecko".into())));
+        assert_eq!(log.last("ETH"), None);
+
+        append("\"src\":\"binance\"}\nnot json\n");
+        // a backfilled open, written after later readings: it takes its place in time
+        append("{\"asset\":\"SOL\",\"ts\":120,\"usd\":59.55,\"src\":\"coingecko-history\"}\n");
+        look(&mut log);
+        assert_eq!(log.last("SOL"), Some((140, 59.6, "binance".into())));
+        let ts = |v: Vec<(i64, f64, String)>| v.into_iter().map(|(t, _, _)| t).collect::<Vec<_>>();
+        assert_eq!(ts(log.range("SOL", 0, 1000)), [100, 120, 140]);
+        assert_eq!(ts(log.range("SOL", 100, 120)), [100, 120]); // both ends count
+        assert_eq!(ts(log.range("SOL", 101, 119)), Vec::<i64>::new());
+        assert_eq!(ts(log.range("SOL", 500, 400)), Vec::<i64>::new());
+
+        // the file starts over (rotated): so does the log
+        std::fs::write(&path, "{\"asset\":\"SOL\",\"ts\":900,\"usd\":61.0,\"src\":\"coingecko\"}\n").unwrap();
+        look(&mut log);
+        assert_eq!(ts(log.range("SOL", 0, 1000)), [900]);
+        assert_eq!(log.last("BTC"), None);
+        std::fs::remove_file(&path).unwrap();
+    }
+    /// A wire transaction with one empty signature slot and `message`.
+    fn wire(message: &[u8]) -> String {
+        let mut w = vec![1u8];
+        w.extend_from_slice(&[0; 64]);
+        w.extend_from_slice(message);
+        base64::engine::general_purpose::STANDARD.encode(w)
+    }
+
+    #[test]
+    fn a_players_page_is_demand_written_at_most_every_three_seconds() {
+        let path = std::env::temp_dir().join(format!("vsm-node-demand-{:016x}", rand_u64()));
+        let n = Node { demand_file: Some(path.clone()), ..Default::default() };
+        let on_file = || std::fs::read_to_string(&path).unwrap();
+        assert!(stamp_demand(&n, 1000));
+        assert_eq!(on_file(), "1000");
+        // within three seconds: remembered, not written
+        assert!(!stamp_demand(&n, 1002));
+        assert_eq!((n.demand.load(Ordering::Relaxed), on_file()), (1002, "1000".to_string()));
+        assert!(stamp_demand(&n, 1003));
+        assert_eq!(on_file(), "1003");
+        // a request that was slower to get here does not turn the time back
+        assert!(!stamp_demand(&n, 1001));
+        assert_eq!((n.demand.load(Ordering::Relaxed), on_file()), (1003, "1003".to_string()));
+        std::fs::remove_file(&path).unwrap();
+        // no file to write: kept in memory all the same
+        let n = node();
+        assert!(!stamp_demand(&n, 1000));
+        assert_eq!(n.demand.load(Ordering::Relaxed), 1000);
+    }
+
+    #[test]
+    fn health_tells_waking_up_from_engine_off() {
+        // no oracle has ever run here
+        assert_eq!(rounds_view(None, 0, 5000), json!({"round_secs": null, "on_demand": false, "demand_age": null, "tick_age": null}));
+        // on demand, a player seen 10 s ago, the loop ticked 6 s ago: waking up
+        let status = json!({"round_secs": 300, "on_demand": true, "demand_secs": 120, "warmup_secs": 75, "tick_secs": 8, "ts": 4994});
+        assert_eq!(rounds_view(Some(&status), 4990, 5000), json!({"round_secs": 300, "on_demand": true, "demand_age": 10, "tick_age": 6}));
+        // the same file an hour later: the loop is not running
+        assert_eq!(rounds_view(Some(&status), 4990, 8600)["tick_age"], json!(3606));
+        // the fixed grid, nobody asked yet
+        let grid = json!({"round_secs": 300, "on_demand": false, "ts": 4999});
+        assert_eq!(rounds_view(Some(&grid), 0, 5000), json!({"round_secs": 300, "on_demand": false, "demand_age": null, "tick_age": 1}));
+        // a stamp a second ahead of this clock is not a negative age
+        assert_eq!(rounds_view(Some(&grid), 5001, 5000)["demand_age"], json!(0));
+    }
+
+    #[test]
+    fn new_wallet_setups_are_capped_in_all_and_for_one_client_over_a_rolling_hour() {
+        let n = Node { setups_per_hour: 4, setups_per_client: 2, ..Default::default() };
+        let (a, b) = (Some("203.0.113.7"), Some("203.0.113.8"));
+        assert!(reserve_setup(&n, a, 1000));
+        assert!(reserve_setup(&n, a, 1010));
+        // the same address a third time within the hour
+        assert!(!setup_fits(&n, a, 1020));
+        assert!(!reserve_setup(&n, a, 1020));
+        // another address fits, and so does a request with no address: only the total counts for it
+        assert!(reserve_setup(&n, b, 1030));
+        assert!(reserve_setup(&n, None, 1040));
+        // four in the hour: nobody fits
+        assert!(!reserve_setup(&n, b, 1050));
+        assert!(!reserve_setup(&n, None, 1050));
+        // a refusal counted nothing
+        assert_eq!(n.setups.lock().unwrap().len(), 4);
+        // a setup that was not sent after all gives its place back
+        release_setup(&n, None, 1040);
+        assert!(reserve_setup(&n, b, 1050));
+        // an hour after the first one, to the second, it stops counting
+        assert!(!setup_fits(&n, None, 1000 + 3599));
+        assert!(setup_fits(&n, None, 1000 + 3600));
+        assert!(setup_fits(&n, a, 1000 + 3600));
+        assert!(!setup_fits(&n, b, 1000 + 3600));
+        assert_eq!(busy().0, 429);
+        assert_eq!(busy().1["code"], "busy");
+    }
+
+    #[test]
+    fn a_setup_over_the_cap_is_refused_before_anything_is_sent() {
+        // /nonexistent/vsm: whatever reaches `vsm` answers 502 "run vsm"
+        let full = Node { vsm: PathBuf::from("/nonexistent/vsm"), ..Default::default() };
+        let tx = wire(b"create the token account, mint, approve");
+        issue(&full, &json!({"tx": tx}), "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV", true);
+        let (status, v) = play_submit(&full, &json!({"tx": tx}), Some("203.0.113.7"));
+        assert_eq!((status, v["code"].as_str()), (429, Some("busy")));
+        // the transaction can still be sent once there is room: it was not forgotten
+        assert_eq!(full.issued.lock().unwrap().len(), 1);
+
+        // an approval that sets nothing up is not a setup: it goes to `vsm` whatever the caps
+        let again = wire(b"approve again");
+        issue(&full, &json!({"tx": again}), "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV", false);
+        assert_eq!(play_submit(&full, &json!({"tx": again}), Some("203.0.113.7")).0, 502);
+
+        // with room, a setup that fails to send is not counted
+        let n = node();
+        issue(&n, &json!({"tx": tx}), "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV", true);
+        assert_eq!(play_submit(&n, &json!({"tx": tx}), Some("203.0.113.7")).0, 502);
+        assert!(n.setups.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_wallet_bet_is_handed_what_this_node_just_read() {
+        let job = Job { market: "M".into(), commitment: "c0".into(), fast: true, owner: Some("W".into()), ticket: Some(980_300), ..Default::default() };
+        assert_eq!(bet_args(&job).join(" "), "bet --market M --commitment c0 --progress-json --fast --owner W --ticket-amount 980300");
+        // a market that gave no amount, and the STARK path: as before
+        assert_eq!(bet_args(&Job { ticket: None, ..job.clone() }).join(" "), "bet --market M --commitment c0 --progress-json --fast --owner W");
+        assert_eq!(bet_args(&Job { fast: false, owner: None, ..job.clone() }).join(" "), "bet --market M --commitment c0 --progress-json");
+    }
+
+    #[test]
+    fn a_reply_read_while_its_key_was_dropped_is_not_kept() {
+        let n = node();
+        let ttl = Duration::from_secs(60);
+        // the bet lands while the balance is being read: that reading may be the old one
+        let read_during_bet = cached(&n, "play:A".into(), ttl, || {
+            forget(&n, "play:A");
+            (200, json!("before"))
+        });
+        assert_eq!(read_during_bet, (200, json!("before")));
+        assert_eq!(cached(&n, "play:A".into(), ttl, || (200, json!("after"))), (200, json!("after")));
+        // dropping another key leaves this refresh alone
+        let other = cached(&n, "play:B".into(), ttl, || {
+            forget(&n, "play:A");
+            (200, json!(1))
+        });
+        assert_eq!(other, (200, json!(1)));
+        assert_eq!(cached(&n, "play:B".into(), ttl, || panic!("asked again")), (200, json!(1)));
+        // a payout drops every balance, the ones being read too
+        cached(&n, "play:C".into(), ttl, || {
+            changed(&n, "m", true);
+            (200, json!("before"))
+        });
+        assert_eq!(cached(&n, "play:C".into(), ttl, || (200, json!("after"))), (200, json!("after")));
+        assert!(n.refreshing.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_slow_line_is_told_from_the_rest_of_stderr() {
+        assert_eq!(slow_of("slow rpc: getAccountInfo took 10.7 s\n"), Some("getAccountInfo took 10.7 s"));
+        assert_eq!(slow_of("  sealed bet (from the wallet, one transaction)  5Uf"), None);
+        assert_eq!(slow_of("This round just locked"), None);
+    }
+
+    /// A stand-in for `vsm`: a shell script that plays back what `vsm bet` would print.
+    #[cfg(unix)]
+    fn fake_vsm(script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("vsm-node-fake-{:016x}", rand_u64()));
+        std::fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_job_keeps_the_slow_call_and_drops_what_the_bet_changed_before_it_says_done() {
+        let script = fake_vsm(concat!(
+            "echo \"$@\" > \"$0.args\"\n",
+            "echo '{\"stage\":\"opening\",\"landed\":0,\"total\":0}'\n",
+            "echo 'slow rpc: getLatestBlockhash took 3.2 s' >&2\n",
+            "echo '{\"stage\":\"sealing\",\"landed\":0,\"total\":1}'\n",
+            "echo '  sealed bet (from the wallet, one transaction) SIG' >&2\n",
+            "echo '{\"stage\":\"done\",\"landed\":1,\"total\":1,\"signature\":\"SIG\"}'\n",
+            "sleep 1\n", // the process is still there for a moment after it said "done"
+        ));
+        let n = Node { vsm: script.clone(), ..Default::default() };
+        let job = Job { market: "M".into(), commitment: "c0".into(), fast: true, owner: Some("W".into()), ticket: Some(980_300), ..Default::default() };
+        n.jobs.lock().unwrap().insert("j".into(), job);
+        for key in [MARKETS_KEY, "tickets:M", "play:W", "play:other", "tickets:other"] {
+            n.cache.lock().unwrap().insert(key.into(), (Instant::now(), json!(key)));
+        }
+        let left = || {
+            let mut keys: Vec<String> = n.cache.lock().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        std::thread::scope(|sc| {
+            let running = sc.spawn(|| run_job(&n, "j"));
+            let asked = Instant::now();
+            while job_view(&n, "j").1["stage"] != "done" {
+                assert!(asked.elapsed() < Duration::from_secs(10), "the job never said done");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // the page sees "done" and asks for its balance: what the bet changed is already
+            // gone, while `vsm` is still running; another wallet and another market are kept
+            assert!(!running.is_finished());
+            assert_eq!(left(), ["play:other", "tickets:other"]);
+        });
+        let (status, v) = job_view(&n, "j");
+        assert_eq!(status, 200);
+        assert_eq!((v["stage"].as_str(), v["signature"].as_str(), v["error"].as_str()), (Some("done"), Some("SIG"), None));
+        assert_eq!(v["slow"], "getLatestBlockhash took 3.2 s");
+        assert_eq!((v["landed"].as_u64(), v["total"].as_u64()), (Some(1), Some(1)));
+        assert_eq!(left(), ["play:other", "tickets:other"]);
+        // and `vsm bet` was handed the ticket amount
+        let args_path = PathBuf::from(format!("{}.args", script.display()));
+        assert_eq!(std::fs::read_to_string(&args_path).unwrap().trim(), "bet --market M --commitment c0 --progress-json --fast --owner W --ticket-amount 980300");
+        let _ = (std::fs::remove_file(&script), std::fs::remove_file(&args_path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_bet_says_why_and_a_slow_line_is_never_its_error() {
+        let script = fake_vsm(concat!(
+            "echo '{\"stage\":\"opening\",\"landed\":0,\"total\":0}'\n",
+            "echo '{\"stage\":\"failed\",\"landed\":0,\"total\":0,\"code\":\"locked\"}'\n",
+            "echo 'This round just locked' >&2\n",
+            "echo 'slow rpc: getAccountInfo took 2.4 s' >&2\n",
+            "exit 1\n",
+        ));
+        let n = Node { vsm: script.clone(), ..Default::default() };
+        n.jobs.lock().unwrap().insert("j".into(), Job { market: "M".into(), commitment: "c0".into(), fast: true, owner: Some("W".into()), ..Default::default() });
+        run_job(&n, "j");
+        let v = job_view(&n, "j").1;
+        assert_eq!((v["stage"].as_str(), v["code"].as_str(), v["error"].as_str()), (Some("failed"), Some("locked"), Some("This round just locked")));
+        assert_eq!(v["slow"], "getAccountInfo took 2.4 s");
+        // the same through the helper every other route uses
+        assert_eq!(vsm(&n, &["status"]), Err("This round just locked".to_string()));
+        let _ = std::fs::remove_file(&script);
     }
 }
