@@ -1,12 +1,18 @@
 import { useEffect, useRef } from "react";
 import { now } from "../clock.js";
 
-const INK = "#1b1036";
-const UP = "#14f195";
-const DOWN = "#ff4d8d";
-const GOLD = "#ffd23f";
-const WASH = ["#dcfcee", "#ffe4ed"]; // a half at rest: up, down
-const FULL = ["#8ef5c8", "#ffa9c8"]; // a half in front
+// The chart draws with the page's own colours (palette.css), read once.
+const css = (name, or) => (typeof document === "undefined" ? "" : getComputedStyle(document.documentElement).getPropertyValue(name).trim()) || or;
+let INK, UP, DOWN, GOLD, PAPER, WASH, FULL;
+function palette() {
+  INK = css("--ink", "#1d1d1f");
+  UP = css("--up", "#12904a");
+  DOWN = css("--down", "#dc3d33");
+  GOLD = css("--coin", "#e0a81c");
+  PAPER = css("--paper", "#ffffff");
+  WASH = [css("--up-wash", "#e7f6ed"), css("--down-wash", "#fdecea")]; // a half at rest: up, down
+  FULL = [css("--up-full", "#c9ecd6"), css("--down-full", "#f9d0cc")]; // a half in front
+}
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const TAU = Math.PI * 2;
 const PAD_R = 24; // the finish line stands this far in, so the ball is never cut by the edge
@@ -36,6 +42,7 @@ function curve(path, P) {
 // the line across the middle, Up owns the top and Down the bottom, the ball is the price.
 // `data` is { L, E, open, pts: [[ts, price]], closed, outcome } or null between rounds.
 export default function Arena({ data }) {
+  if (!INK) palette();
   const canvas = useRef(null);
   const latest = useRef(data);
   latest.current = data;
@@ -59,6 +66,7 @@ export default function Arena({ data }) {
     };
 
     const burst = (x, y, colors, n, speed) => {
+      return; // no sparks: a result is stated, not celebrated
       for (let i = 0; i < n; i++) {
         const a = Math.random() * TAU;
         const v = speed * (0.3 + Math.random() * 0.7);
@@ -71,7 +79,7 @@ export default function Arena({ data }) {
       const step = 40;
       const rows = Math.ceil(mid / step) + 1;
       g.lineWidth = 2.5;
-      g.strokeStyle = "#fff";
+      g.strokeStyle = PAPER;
       for (let i = 0; i < rows; i++) {
         const d = (i * step + off) % (rows * step);
         const fade = Math.sin(Math.PI * clamp(d / mid, 0, 1));
@@ -123,7 +131,7 @@ export default function Arena({ data }) {
         hy = S.hy;
         // Level counts as Down, the same rule the program settles by.
         lead = d.outcome ? (d.outcome === "yes" ? 1 : -1) : cur > d.open ? 1 : -1;
-        const mine = lead > 0 ? [UP, "#fff", INK] : [DOWN, "#fff", INK];
+        const mine = lead > 0 ? [UP, PAPER, INK] : [DOWN, PAPER, INK];
         if (S.lead && lead !== S.lead && !still) {
           S.rings.push({ x: hx, y: hy, age: 0 });
           burst(hx, hy, mine, 18, 230);
@@ -157,22 +165,19 @@ export default function Arena({ data }) {
           g.restore();
         }
         if (!still) S.off[k] += dt * (7 + S.flood[k] * 22);
-        chevrons(k ? 1 : -1, mid, w, 0.4 + S.flood[k] * 0.3, S.off[k]);
       }
 
       // The start line and the finish line.
       g.setLineDash([7, 8]);
-      g.strokeStyle = "rgba(27,16,54,0.5)";
+      g.strokeStyle = "rgba(29,29,31,0.35)";
       g.lineWidth = 2;
       g.beginPath();
       g.moveTo(0, mid);
       g.lineTo(w, mid);
       g.stroke();
       g.setLineDash([]);
-      g.fillStyle = "#fff";
-      g.fillRect(pw - 6, 0, 12, h);
       g.fillStyle = INK;
-      for (let y = 0, r = 0; y < h; y += 6, r++) g.fillRect(pw - 6 + (r % 2) * 6, y, 6, 6);
+      g.fillRect(pw - 1, 0, 2, h);
 
       if (P) {
         const tail = P[P.length - 1];
@@ -252,7 +257,7 @@ export default function Arena({ data }) {
           g.stroke();
           g.globalAlpha = 1;
         }
-        g.fillStyle = "#fff";
+        g.fillStyle = PAPER;
         g.beginPath();
         g.arc(hx, hy, 11.5, 0, TAU);
         g.fill();

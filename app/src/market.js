@@ -120,11 +120,16 @@ export function payRange(pool, count, seed, own, other) {
 
 /** How many whole positions an amount typed in dollars fills, `cap` at most. */
 export function lots(text, cost, cap) {
-  const dollars = Number(String(text).replace(/[$\s]/g, "").replace(",", "."));
+  const typed = String(text).replace(/[$\s]/g, "");
+  // "1,000" is a thousand; "5,50" is five and a half
+  const dollars = Number(/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(typed) ? typed.replace(/,/g, "") : typed.replace(",", "."));
   if (!Number.isFinite(dollars) || dollars <= 0) return 0;
   // counted in cents, as the page shows money: a position shown as $0.98 is filled by typing 0.98
   return Math.max(0, Math.min(cap, Math.floor(Math.round(dollars * 100) / Math.round(cost / 1e4))));
 }
+
+/** The amounts offered at a tap: one, five and ten positions, in whole dollars. */
+export const quick = (cost) => [1, 5, 10].map((n) => Math.ceil((n * Math.round(cost / 1e4)) / 100));
 
 /**
  * What the positions held in a locked round are worth, net of what they cost, if the round
@@ -148,9 +153,11 @@ export function pnl(tickets, markets, t) {
   for (const x of tickets) {
     const m = by.get(x.market);
     if (x.state === "sending" || !m?.outcome) continue;
+    const p = x.side === m.outcome ? paid(m, t) : null;
+    // on the correct side and the pool still settling: neither a gain nor a loss yet
+    if (x.side === m.outcome && !p) continue;
     settled++;
     net -= Number(m.ticket_amount);
-    const p = x.side === m.outcome ? paid(m, t) : null;
     if (p) {
       net += p.share;
       paidCount++;

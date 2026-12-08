@@ -1,5 +1,5 @@
 // A short burst of confetti on a canvas over the page. No dependency.
-const COLORS = ["#14f195", "#ff4d8d", "#ffd23f", "#6a2cf5", "#ffffff"];
+const COLORS = ["#002fa7", "#c9a24b", "#d4af37", "#002fa7", "#f4efe4"];
 
 export function confetti({ x = innerWidth / 2, y = innerHeight / 2, count = 140, spread = 1 } = {}) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;

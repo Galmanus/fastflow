@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
-import { money, sideName, onChain, tx, payRange, lots } from "../market.js";
+import { money, sideName, onChain, tx, payRange, lots, quick } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
 import { asksWallet, finishSetup, placeCall, topUp, warmingUp } from "../play.js";
@@ -13,7 +13,6 @@ import Invite from "./Invite.jsx";
 // Quick amounts, in dollars. An order fills whole positions, each one its own transaction;
 // they go to the node a few at a time, because its queue is short. Ten is what one order
 // lands before a short round locks (measured: 5 in 7.3 s; 20 were tried and 4 landed).
-const QUICK = [1, 5, 10];
 const MOST = 10;
 const BATCH = 5;
 
@@ -25,9 +24,9 @@ const WHY = {
 const explain = (e) =>
   WHY[e.code] ||
   (e.unknown
-    ? "Could not reach Fast Flow. If your position went through, it shows up here once you are back online."
+    ? "Could not reach fastflow. If your position went through, it shows up here once you are back online."
     : e.unanswered
-    ? "Could not reach Fast Flow, so nothing was placed. Check your connection and tap again."
+    ? "Could not reach fastflow, so nothing was placed. Check your connection and tap again."
     : e.status >= 500
       ? "Solana did not answer just now, so nothing was placed. Tap again in a moment."
       : /reject|denied|cancel|closed/i.test(e.message || "")
@@ -98,7 +97,13 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   // A confirmation belongs to the round it was placed in.
   useEffect(() => setNote((n) => (n?.kind === "ok" ? null : n)), [next?.market]);
 
-  const cost = Number(next?.ticket_amount || 980300);
+  // Between rounds there is no next market to read the size from: the last one seen holds.
+  const sized = useRef(100_000_000);
+  if (next?.ticket_amount) sized.current = Number(next.ticket_amount);
+  const cost = sized.current;
+  const chips = quick(cost);
+  // The amount starts at one position of this market's size.
+  useEffect(() => setAmount(String(chips[0])), [cost]);
   // The most one order can fill: what the balance covers, and never more than MOST.
   const cap = Math.max(1, Math.min(MOST, balance?.exists && balance.balance >= cost ? Math.floor(balance.balance / cost) : MOST));
   const size = lots(amount, cost, cap);
@@ -222,7 +227,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
                 gives you <strong>${money(grant.mint)}</strong> in free test dollars and
               </>
             )}{" "}
-            lets Fast Flow open positions from them for you
+            lets fastflow open positions from them for you
             {Number(grant.approve) > 0 && (
               <>
                 , up to <strong>${money(grant.approve)}</strong>
@@ -253,14 +258,14 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
                   value={amount}
                   disabled={!!busy}
                   onFocus={(ev) => ev.target.select()}
-                  onChange={(ev) => setAmount(ev.target.value.replace(/[^\d.,]/g, "").slice(0, 6))}
+                  onChange={(ev) => setAmount(ev.target.value.replace(/[^\d.,]/g, "").slice(0, 8))}
                 />
               </span>
             </label>
             <div className="pick pick--size" role="group" aria-label="Quick amounts">
-              {QUICK.map((d) => (
+              {chips.map((d) => (
                 <button key={d} className={lots(String(d), cost, cap) === size ? "is-on" : ""} disabled={!!busy} onClick={() => setAmount(String(d))}>
-                  ${d}
+                  ${d.toLocaleString("en-US")}
                 </button>
               ))}
             </div>

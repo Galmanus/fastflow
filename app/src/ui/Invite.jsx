@@ -7,7 +7,7 @@ import { share } from "../share.js";
 export function inviteUrl(asset, secs) {
   // Inside another site's page, the link goes to that page.
   if (document.documentElement.classList.contains("embed") && document.referrer) return document.referrer;
-  return `${location.origin}/${asset && secs ? `?m=${asset}-${secs}` : ""}`;
+  return `${location.origin}/app${asset && secs ? `?m=${asset}-${secs}` : ""}`;
 }
 
 // A QR code as one SVG path: dark modules on white, with the quiet zone the standard asks for.
@@ -32,8 +32,8 @@ function Qr({ text }) {
   if (!d) return <div className="invite__qr" aria-hidden="true" />;
   return (
     <svg className="invite__qr" viewBox={`0 0 ${d.size} ${d.size}`} role="img" aria-label="QR code of the link to this market" shapeRendering="crispEdges">
-      <rect width={d.size} height={d.size} fill="#fff" />
-      <path d={d.path} fill="#1b1036" />
+      <rect width={d.size} height={d.size} fill="#fbf8f1" />
+      <path d={d.path} fill="#0b1535" />
     </svg>
   );
 }
@@ -44,13 +44,13 @@ export default function Invite({ asset, secs }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const url = inviteUrl(asset, secs);
-  const text = `Higher or lower? I am trading the ${asset} ${tierName(secs)} market on Fast Flow, an instant prediction exchange. Every order stays sealed until the round settles.`;
+  const text = `Higher or lower? I am trading the ${asset} ${tierName(secs)} market on fastflow, an instant prediction exchange. Every order stays sealed until the round settles.`;
   const e = encodeURIComponent;
   const ways = [
     ["WhatsApp", `https://wa.me/?text=${e(`${text} ${url}`)}`],
     ["Telegram", `https://t.me/share/url?url=${e(url)}&text=${e(text)}`],
     ["X", `https://twitter.com/intent/tweet?text=${e(text)}&url=${e(url)}`],
-    ["Email", `mailto:?subject=${e("Higher or lower? A sealed market on Fast Flow")}&body=${e(`${text}\n\n${url}`)}`],
+    ["Email", `mailto:?subject=${e("Higher or lower? A sealed market on fastflow")}&body=${e(`${text}\n\n${url}`)}`],
     ["SMS", `sms:?&body=${e(`${text} ${url}`)}`],
   ];
 

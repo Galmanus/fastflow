@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { payRange, view, tierName, span, lots, ifClosedNow, pnl, whole } from "./market.js";
+import { payRange, view, tierName, span, lots, quick, ifClosedNow, pnl, whole } from "./market.js";
 
 const T = 980300;
 
@@ -95,4 +95,30 @@ test("a result is not shown before its closing price", () => {
   assert.equal(whole(m, 1030).outcome, "no"); // a price that never comes does not hide the result for good
   assert.equal(whole({ ...m, price_close: 46585.38 }, 1003).outcome, "no");
   assert.equal(whole({ ...m, round_secs: null }, 1003).outcome, "no");
+});
+
+test("a position of a hundred dollars: thousands typed with a comma, and quick amounts in whole lots", () => {
+  const H = 100_000_000;
+  assert.equal(lots("100", H, 10), 1);
+  assert.equal(lots("250", H, 10), 2);
+  assert.equal(lots("1000", H, 10), 10);
+  assert.equal(lots("1,000", H, 10), 10);
+  assert.equal(lots("$1,000.00", H, 10), 10);
+  assert.equal(lots("99", H, 10), 0);
+  assert.equal(lots("5,50", 980300, 20), 5); // a decimal comma still reads as one
+  assert.deepEqual(quick(H), [100, 500, 1000]);
+  assert.deepEqual(quick(980300), [1, 5, 10]);
+});
+
+test("a position on the correct side is not counted as a loss while the pool is still settling", () => {
+  const H = 100_000_000;
+  // closed higher, the winners are still opening: no share yet, the reveal window is open
+  const settling = { market: "a", outcome: "yes", ticket_amount: H, pot: 12 * H, winners: 0, share: 0, reveal_end_ts: 100 };
+  const mine = Array.from({ length: 10 }, () => ({ market: "a", side: "yes", state: "sealed" }));
+  assert.deepEqual(pnl(mine, [settling], 50), { net: 0, settled: 0, paid: 0 });
+  // once the share is known it counts, cost and all
+  const done = { ...settling, winners: 11, share: Math.floor((12 * H) / 11) };
+  assert.equal(pnl(mine, [done], 50).net, 10 * Math.floor((12 * H) / 11) - 10 * H);
+  // the other side is a loss the moment the round closes
+  assert.equal(pnl([{ market: "a", side: "no", state: "sealed" }], [settling], 50).net, -H);
 });

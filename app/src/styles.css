@@ -1,25 +1,9 @@
+@import "./palette.css";
 /* Sealed. A live game on a violet field. White is information, green is Up, pink is
    Down, yellow is money and you. Depth belongs only to things you can press. */
 :root {
-  --field: #6a2cf5;
-  --violet: #6a2cf5;
-  --paper: #ffffff;
-  --paper-2: #f5f1ff;
-  --ink: #1b1036;
-  --ink-2: #5d5478;
-  --line: #e6e0f5;
-  --up: #14f195;
-  --up-edge: #0bb870;
-  --up-wash: #dcfcee;
-  --down: #ff4d8d;
-  --down-edge: #d42a6b;
-  --down-wash: #ffe4ed;
-  --coin: #ffd23f;
-  --coin-edge: #d9a60f;
-  --good: #08774a;
-  --bad: #b01550;
-  --font: "Gabarito Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --pop: cubic-bezier(0.2, 1.5, 0.4, 1);
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Gabarito Variable", system-ui, "Segoe UI", sans-serif;
+  --pop: cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 * {
@@ -37,6 +21,13 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+
+/* The field: violet under a magenta light from the top right and a blue one from the bottom
+   left. It stays put while the page scrolls. */
+body::before {
+  content: none;
+}
+
 button {
   font: inherit;
   color: inherit;
@@ -70,7 +61,7 @@ a {
   white-space: nowrap;
 }
 .link {
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -85,7 +76,7 @@ a {
 
 /* ---- top bar: the name, how to play in three steps, your money ------------------------ */
 .nav {
-  color: #fff;
+  color: var(--paper);
 }
 .nav__in {
   display: flex;
@@ -98,7 +89,7 @@ a {
   align-items: center;
   gap: 10px;
   font-size: 27px;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.02em;
   text-decoration: none;
 }
@@ -124,7 +115,7 @@ a {
 .nav__mark small {
   margin-top: 3px;
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
   opacity: 0.86;
@@ -137,14 +128,14 @@ a {
   height: 22px;
   border-radius: 50%;
   background: var(--coin);
-  box-shadow: 0 3px 0 var(--coin-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .coin::after {
   content: "";
   position: absolute;
   inset: 6px;
   border-radius: 50%;
-  border: 2.5px solid var(--ink);
+  border: 1.5px solid var(--ink);
   opacity: 0.85;
 }
 /* The whole game in one line. The step you are on is the white one. */
@@ -165,7 +156,7 @@ a {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
   transition:
     background 0.3s,
@@ -179,15 +170,15 @@ a {
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.24);
   font-size: 14px;
-  font-weight: 900;
+  font-weight: 700;
 }
 .how .is-on {
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
 }
 .how .is-on b {
   background: var(--coin);
-  box-shadow: 0 2px 0 var(--coin-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .how .is-done b {
   background: var(--up);
@@ -206,7 +197,7 @@ a {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  color: #fff;
+  color: var(--paper);
   background: rgba(255, 255, 255, 0.14);
 }
 .sound svg {
@@ -218,8 +209,8 @@ a {
   padding: 0 18px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-  font-weight: 700;
+  color: var(--paper);
+  font-weight: 600;
 }
 .purse {
   position: relative;
@@ -229,7 +220,7 @@ a {
   height: 42px;
   padding: 0 16px 0 10px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
 }
 .purse--gain {
@@ -237,12 +228,12 @@ a {
 }
 .purse__amount {
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 .purse__who {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 /* Money in, money out: every change to the balance is said out loud next to it. */
@@ -255,13 +246,13 @@ a {
   border-radius: 999px;
   background: var(--coin);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 650;
   white-space: nowrap;
   pointer-events: none;
   animation: gain 2.4s ease-out both;
 }
 .purse__gain--out {
-  background: #fff;
+  background: var(--paper);
 }
 .purse__menu {
   position: absolute;
@@ -273,7 +264,7 @@ a {
   width: 300px;
   padding: 16px 18px;
   border-radius: 20px;
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
   box-shadow: 0 0 0 3px var(--ink);
   font-size: 14px;
@@ -284,7 +275,7 @@ a {
 }
 .purse__menu a,
 .purse__menu button {
-  font-weight: 700;
+  font-weight: 600;
   text-align: left;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -295,7 +286,7 @@ a {
   border-radius: 14px;
   background: var(--coin);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* ---- the board: the round being played, the clock, the next round ------------------- */
@@ -339,9 +330,9 @@ a {
   padding: 6px 13px 6px 11px;
   border-radius: 999px;
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 650;
   white-space: nowrap;
 }
 .live i {
@@ -363,7 +354,7 @@ a {
   border-radius: 999px;
   background: var(--paper-2);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .pick {
   display: inline-flex;
@@ -375,17 +366,17 @@ a {
   padding: 5px 14px;
   border-radius: 999px;
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 650;
   color: var(--ink-2);
 }
 .pick .is-on {
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
 }
 .stage__price {
   font-size: 46px;
   line-height: 1;
-  font-weight: 800;
+  font-weight: 650;
   letter-spacing: -0.02em;
 }
 .digits {
@@ -406,7 +397,7 @@ a {
   border-radius: 999px;
   background: var(--paper-2);
   font-size: 16px;
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   animation: bump 0.4s var(--pop);
 }
@@ -449,7 +440,7 @@ a {
   align-items: center;
   gap: 7px;
   font-size: 16px;
-  font-weight: 800;
+  font-weight: 650;
   opacity: 0.42;
   transition: opacity 0.3s;
 }
@@ -478,9 +469,9 @@ a {
   padding: 4px 11px;
   border-radius: 999px;
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -493,10 +484,10 @@ a {
   margin: 0;
   padding: 6px 13px;
   border-radius: 16px;
-  background: #fff;
-  box-shadow: 0 0 0 2.5px var(--ink);
-  font-size: 14px;
-  font-weight: 700;
+  background: var(--paper);
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 600;
 }
 /* On a phone the same sentence sits above the field instead of on it. */
 .stage__hint {
@@ -513,9 +504,9 @@ a {
   padding: 5px 12px;
   border-radius: 999px;
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 }
 .field__you--left {
@@ -529,13 +520,13 @@ a {
   font-variant-numeric: tabular-nums;
   color: var(--ink);
   box-shadow: 0 0 0 2.5px var(--ink);
-  font-weight: 800;
+  font-weight: 650;
 }
 .field__you--ahead {
   background: var(--coin);
 }
 .field__you--behind {
-  background: #fff;
+  background: var(--paper);
 }
 .field__you--under {
   --ty: 22px;
@@ -553,20 +544,22 @@ a {
   margin: 0;
   padding: 11px 20px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
   box-shadow: 0 0 0 3px var(--ink);
   font-size: 17px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .field__note .stamp {
   padding: 12px 32px 16px;
   border-radius: 24px;
-  box-shadow: 0 0 0 5px var(--ink);
-  font-size: clamp(36px, 5vw, 60px);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 14px 36px rgba(29, 29, 31, 0.16);
+  font-size: clamp(26px, 3.2vw, 38px);
   line-height: 1;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.02em;
-  transform: rotate(-5deg);
+  transform: none;
   animation: stamp 0.55s var(--pop) both;
 }
 
@@ -593,13 +586,13 @@ a {
   align-self: center;
   margin-left: 2px;
   font-size: 14px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .chips__note {
   margin: 0;
   min-width: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 /* A chip is one sealed pick. Face down it shows a seal; opened it shows the winning side. */
@@ -611,7 +604,7 @@ a {
   height: 26px;
   border-radius: 50%;
   background: var(--coin);
-  box-shadow: 0 3px 0 var(--coin-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
   color: var(--ink);
   animation: chip-in 0.4s var(--pop) both;
 }
@@ -624,11 +617,11 @@ a {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  border: 2.5px solid var(--ink);
+  border: 1.5px solid var(--ink);
   opacity: 0.8;
 }
 .chip--house {
-  background: #fff;
+  background: var(--paper);
   box-shadow:
     0 3px 0 var(--line),
     inset 0 0 0 2.5px var(--coin-edge);
@@ -639,11 +632,11 @@ a {
 }
 .chip--yes {
   background: var(--up);
-  box-shadow: 0 3px 0 var(--up-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .chip--no {
   background: var(--down);
-  box-shadow: 0 3px 0 var(--down-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .chip--open {
   animation: chip-flip 0.5s var(--pop) both;
@@ -666,7 +659,7 @@ a {
   height: 106px;
   border-radius: 50%;
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
   text-align: center;
   box-shadow: 0 0 0 7px var(--field);
 }
@@ -683,7 +676,7 @@ a {
 }
 .dial__ring {
   fill: none;
-  stroke: #fff;
+  stroke: var(--paper);
   stroke-width: 6;
   stroke-linecap: round;
   transition:
@@ -694,14 +687,14 @@ a {
   position: relative;
   font-size: 28px;
   line-height: 1;
-  font-weight: 800;
+  font-weight: 650;
   font-variant-numeric: tabular-nums;
 }
 .dial__label {
   position: relative;
   margin-top: 3px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   opacity: 0.85;
 }
 .dial--urgent {
@@ -733,14 +726,14 @@ a {
 .slip__head h2 {
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ink-2);
 }
 .slip .slip__q {
   margin: 2px 0 0;
   font-size: 28px;
   line-height: 1.06;
-  font-weight: 800;
+  font-weight: 650;
   letter-spacing: -0.02em;
   text-wrap: balance;
 }
@@ -765,9 +758,9 @@ a {
   padding: 5px 13px;
   border-radius: 999px;
   background: var(--coin);
-  box-shadow: 0 0 0 2.5px var(--ink);
-  font-size: 14px;
-  font-weight: 800;
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 650;
   pointer-events: none;
   animation: nudge 1.3s ease-in-out infinite;
 }
@@ -793,21 +786,21 @@ a {
 .call strong {
   font-size: 33px;
   line-height: 1.05;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 .call small {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   opacity: 0.82;
 }
 .call--up {
   background: var(--up);
-  box-shadow: 0 8px 0 var(--up-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .call--down {
   background: var(--down);
-  box-shadow: 0 8px 0 var(--down-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 @media (hover: hover) {
   .call:hover:not(:disabled) {
@@ -816,12 +809,12 @@ a {
   }
 }
 .call--up:active:not(:disabled) {
-  transform: translateY(6px);
-  box-shadow: 0 2px 0 var(--up-edge);
+  transform: scale(0.985);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .call--down:active:not(:disabled) {
-  transform: translateY(6px);
-  box-shadow: 0 2px 0 var(--down-edge);
+  transform: scale(0.985);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .call:disabled {
   cursor: default;
@@ -854,7 +847,7 @@ a {
   min-width: 0;
   font-size: 14px;
   line-height: 1.3;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 /* The amount: typed in dollars, filled in whole positions. */
@@ -874,7 +867,7 @@ a {
 .amount__box i {
   font-style: normal;
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .amount__box input {
   width: 56px;
@@ -883,7 +876,7 @@ a {
   outline: 0;
   background: none;
   color: inherit;
-  font: 800 17px var(--font);
+  font: 650 17px var(--font);
   font-variant-numeric: tabular-nums;
 }
 .ticket + .ticket__pays {
@@ -892,34 +885,34 @@ a {
 }
 .ticket__pays strong {
   color: var(--good);
-  font-weight: 800;
+  font-weight: 650;
 }
 .strip__pnl {
   flex: none;
   margin: 0;
   padding: 7px 14px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   white-space: nowrap;
 }
 .strip__pnl strong {
-  font-weight: 900;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .strip__pnl--up strong {
   color: var(--good);
 }
 .strip__pnl--down strong {
-  color: var(--bad, #b01550);
+  color: var(--bad, #7d5a12);
 }
 /* The sealed book: one line a position, and no side on any line but your own. */
 .book {
   margin: 10px 0 12px;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .book__head {
   display: flex;
@@ -930,7 +923,7 @@ a {
   color: var(--ink-2);
 }
 .book__head strong {
-  font-weight: 800;
+  font-weight: 650;
   color: var(--ink);
 }
 .book ol {
@@ -978,7 +971,7 @@ a.book__seal:hover {
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .book__side svg {
   width: 12px;
@@ -1011,7 +1004,7 @@ a.book__seal:hover {
   display: grid;
   place-items: center;
   padding: 18px;
-  background: rgba(27, 16, 54, 0.62);
+  background: rgba(29, 29, 31, 0.62);
   animation: invite-in 0.18s ease-out both;
 }
 .invite__card {
@@ -1023,19 +1016,19 @@ a.book__seal:hover {
   border-radius: 28px;
   background: var(--paper);
   color: var(--ink);
-  box-shadow: 0 8px 0 rgba(27, 16, 54, 0.35);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .invite__card h2 {
   margin: 0 40px 6px 0;
   font-size: 26px;
   line-height: 1.1;
-  font-weight: 800;
+  font-weight: 650;
   letter-spacing: -0.02em;
 }
 .invite__what {
   margin: 0 0 18px;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 .invite__x {
@@ -1047,7 +1040,7 @@ a.book__seal:hover {
   border-radius: 50%;
   background: var(--paper-2);
   color: var(--ink);
-  font: 800 22px/1 var(--font);
+  font: 650 22px/1 var(--font);
   cursor: pointer;
 }
 .invite__main {
@@ -1060,8 +1053,8 @@ a.book__seal:hover {
   width: 208px;
   height: 208px;
   border-radius: 18px;
-  border: 3px solid var(--ink);
-  background: #fff;
+  border: 1.5px solid var(--ink);
+  background: var(--paper);
 }
 .invite__ways {
   display: grid;
@@ -1077,13 +1070,13 @@ a.book__seal:hover {
   border-radius: 14px;
   background: var(--paper-2);
   color: var(--ink);
-  font: 800 15px var(--font);
+  font: 650 15px var(--font);
   text-decoration: none;
   cursor: pointer;
 }
 .invite__ways a:active,
 .invite__ways button:active {
-  transform: translateY(1px);
+  transform: scale(0.985);
 }
 .invite__link {
   display: flex;
@@ -1099,7 +1092,7 @@ a.book__seal:hover {
   border-radius: 14px;
   background: var(--paper-2);
   color: var(--ink);
-  font: 600 15px var(--font);
+  font: 500 15px var(--font);
 }
 .invite__link button {
   flex: none;
@@ -1107,8 +1100,8 @@ a.book__seal:hover {
   padding: 0 18px;
   border-radius: 14px;
   background: var(--ink);
-  color: #fff;
-  font: 800 15px var(--font);
+  color: var(--paper);
+  font: 650 15px var(--font);
   cursor: pointer;
 }
 @keyframes invite-in {
@@ -1133,15 +1126,15 @@ a.book__seal:hover {
   padding: 0 16px;
   border-radius: 999px;
   background: var(--coin);
-  box-shadow: 0 3px 0 var(--coin-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
   color: var(--ink);
-  font: 800 15px var(--font);
+  font: 650 15px var(--font);
   white-space: nowrap;
   cursor: pointer;
 }
 .learn:active {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 var(--coin-edge);
+  transform: scale(0.985);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .tut__steps {
   counter-reset: tut;
@@ -1173,14 +1166,14 @@ a.book__seal:hover {
   height: 34px;
   border-radius: 50%;
   background: var(--coin);
-  box-shadow: 0 3px 0 var(--coin-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
   font-size: 17px;
-  font-weight: 900;
+  font-weight: 700;
 }
 .tut__steps h3 {
   margin: 12px 0 4px;
   font-size: 19px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .tut__steps p {
   margin: 0;
@@ -1189,7 +1182,7 @@ a.book__seal:hover {
 .tut__sub {
   margin: 34px 0 12px;
   font-size: 22px;
-  font-weight: 800;
+  font-weight: 650;
   letter-spacing: -0.01em;
 }
 .pays {
@@ -1207,7 +1200,7 @@ a.book__seal:hover {
 }
 .pays__what {
   margin: 0 0 10px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .pays__dots {
   display: flex;
@@ -1223,7 +1216,7 @@ a.book__seal:hover {
 }
 .pays__dots .is-right {
   background: var(--up);
-  box-shadow: 0 2px 0 var(--up-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .pays__sum {
   margin: 0;
@@ -1231,13 +1224,13 @@ a.book__seal:hover {
 }
 .pays__sum strong {
   color: var(--good);
-  font-weight: 800;
+  font-weight: 650;
 }
 .tut__rule {
   max-width: 72ch;
   margin: 18px 0 0;
   font-size: 17px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .tut__card {
   width: min(1040px, 100%);
@@ -1249,9 +1242,9 @@ a.book__seal:hover {
   padding: 0 26px;
   border-radius: 999px;
   background: var(--up);
-  box-shadow: 0 4px 0 var(--up-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
   color: var(--ink);
-  font: 800 17px var(--font);
+  font: 650 17px var(--font);
   cursor: pointer;
 }
 @media (max-width: 1100px) {
@@ -1317,7 +1310,7 @@ a.book__seal:hover {
   min-height: 22px;
   margin: 10px 0 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 .slip__note--info {
@@ -1332,15 +1325,15 @@ a.book__seal:hover {
 .slip__invite {
   flex: none;
   padding: 7px 14px;
-  border: 2px solid var(--ink);
+  border: 1.5px solid var(--ink);
   border-radius: 999px;
   background: var(--paper);
   color: var(--ink);
-  font: 800 14px var(--font);
+  font: 650 14px var(--font);
   cursor: pointer;
 }
 .slip__invite:active {
-  transform: translateY(1px);
+  transform: scale(0.985);
 }
 .slip__stub {
   position: relative;
@@ -1354,7 +1347,7 @@ a.book__seal:hover {
   border-top: 2px dashed var(--line);
   background: var(--paper-2);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .slip__stub::before,
 .slip__stub::after {
@@ -1397,7 +1390,7 @@ a.book__seal:hover {
   display: inline-block;
   color: var(--ink);
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 650;
   animation: bump 0.4s var(--pop);
 }
 .consent {
@@ -1418,13 +1411,13 @@ a.book__seal:hover {
   height: 40px;
   padding: 0 18px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
   box-shadow: inset 0 0 0 2px var(--line);
-  font-weight: 700;
+  font-weight: 600;
 }
 .btn--go {
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
   box-shadow: none;
 }
 /* Money on the move: a pick leaving the wallet, winnings coming back to it. */
@@ -1459,13 +1452,13 @@ a.book__seal:hover {
   gap: 16px;
   min-height: 56px;
   margin-top: 16px;
-  color: #fff;
+  color: var(--paper);
 }
 .strip__title {
   flex: none;
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   opacity: 0.88;
 }
 .strip__empty {
@@ -1494,7 +1487,7 @@ a.book__seal:hover {
   padding: 0 18px 0 6px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.15);
-  color: #fff;
+  color: var(--paper);
   text-decoration: none;
   white-space: nowrap;
 }
@@ -1504,7 +1497,7 @@ a.book__seal:hover {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
 }
 .tile__disc svg {
@@ -1523,7 +1516,7 @@ a.book__seal:hover {
 }
 .tile__main strong {
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .tile__main time {
   font-size: 12px;
@@ -1531,16 +1524,16 @@ a.book__seal:hover {
 }
 .tile__pay {
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .tile__you {
   padding: 4px 10px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .tile__you--won {
   background: var(--coin);
@@ -1561,7 +1554,7 @@ a.book__seal:hover {
   position: relative;
   padding: 18px 52px 18px 22px;
   border-radius: 24px;
-  background: #fff;
+  background: var(--paper);
   box-shadow: 0 0 0 4px var(--ink);
   animation: moment-in 0.5s var(--pop) both;
 }
@@ -1569,7 +1562,7 @@ a.book__seal:hover {
   margin: 0;
 }
 .moment a {
-  font-weight: 700;
+  font-weight: 600;
 }
 .moment .moment__big {
   display: flex;
@@ -1579,7 +1572,7 @@ a.book__seal:hover {
   margin-bottom: 4px;
   font-size: 38px;
   line-height: 1.05;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
@@ -1587,9 +1580,9 @@ a.book__seal:hover {
   padding: 4px 12px;
   border-radius: 999px;
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
   font-size: 15px;
-  font-weight: 800;
+  font-weight: 650;
   letter-spacing: 0;
 }
 .moment--won {
@@ -1604,8 +1597,8 @@ a.book__seal:hover {
   border: 0;
   border-radius: 999px;
   background: var(--ink);
-  color: #fff;
-  font: 800 14px var(--font);
+  color: var(--paper);
+  font: 650 14px var(--font);
   cursor: pointer;
 }
 .moment__x {
@@ -1617,7 +1610,7 @@ a.book__seal:hover {
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  background: rgba(27, 16, 54, 0.1);
+  background: rgba(29, 29, 31, 0.1);
 }
 .moment__x svg {
   width: 16px;
@@ -1643,7 +1636,7 @@ a.book__seal:hover {
   margin: 0 0 14px;
   font-size: clamp(28px, 3.4vw, 42px);
   line-height: 1.06;
-  font-weight: 800;
+  font-weight: 650;
   letter-spacing: -0.02em;
 }
 .lede {
@@ -1679,15 +1672,15 @@ a.book__seal:hover {
   margin-bottom: 14px;
   border-radius: 50%;
   background: var(--coin);
-  box-shadow: 0 4px 0 var(--coin-edge);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
   font-size: 19px;
-  font-weight: 900;
+  font-weight: 700;
 }
 .steps h3,
 .pair h3 {
   margin: 0 0 6px;
   font-size: 19px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .steps p,
 .pair p {
@@ -1712,7 +1705,7 @@ a.book__seal:hover {
 .versus__col h3 {
   margin: 0;
   font-size: 17px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .versus__col p {
   margin: 0 0 10px;
@@ -1721,7 +1714,7 @@ a.book__seal:hover {
   margin: 6px 0 10px;
   font-size: clamp(34px, 4vw, 54px);
   line-height: 1;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 .versus__col .links {
@@ -1729,7 +1722,7 @@ a.book__seal:hover {
   gap: 18px;
   margin: 0;
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .shows {
   width: 100%;
@@ -1744,19 +1737,19 @@ a.book__seal:hover {
 }
 .shows thead th {
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ink-2);
 }
 .shows tbody th {
   width: 28%;
-  font-weight: 800;
+  font-weight: 650;
 }
 .shows td {
   color: var(--ink-2);
 }
 .shows .shows__us {
   color: var(--ink);
-  font-weight: 700;
+  font-weight: 600;
 }
 .pair {
   display: grid;
@@ -1775,7 +1768,7 @@ a.book__seal:hover {
   background: var(--up-wash);
 }
 .pair--cards > div:nth-child(2) {
-  background: #fff4c7;
+  background: #f3e8c9;
 }
 .pair--cards > div:nth-child(3) {
   background: var(--down-wash);
@@ -1796,13 +1789,13 @@ a.book__seal:hover {
 }
 .specs dt {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 .specs dd {
   margin: 2px 0 0;
   font-size: 20px;
-  font-weight: 800;
+  font-weight: 650;
 }
 .mycalls {
   display: grid;
@@ -1831,7 +1824,7 @@ a.book__seal:hover {
   gap: 14px;
   margin-top: 2px;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .mycall .mycall__err {
   font-size: 14px;
@@ -1859,18 +1852,18 @@ a.book__seal:hover {
   padding: 0 28px;
   border-radius: 18px;
   background: var(--ink);
-  box-shadow: 0 5px 0 #000;
-  color: #fff;
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
+  color: var(--paper);
   font-size: 18px;
-  font-weight: 800;
+  font-weight: 650;
   text-decoration: none;
   transition:
     transform 0.12s,
     box-shadow 0.12s;
 }
 .go:active {
-  transform: translateY(4px);
-  box-shadow: 0 1px 0 #000;
+  transform: scale(0.985);
+  box-shadow: 0 1px 2px rgba(29, 29, 31, 0.14);
 }
 .built {
   display: grid;
@@ -1884,7 +1877,7 @@ a.book__seal:hover {
 .built li {
   position: relative;
   padding-left: 30px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .built li::before {
   content: "";
@@ -1941,14 +1934,14 @@ a.book__seal:hover {
 }
 @keyframes stamp {
   0% {
-    transform: rotate(-14deg) scale(2.4);
+    transform: scale(1.06);
     opacity: 0;
   }
   60% {
     opacity: 1;
   }
   100% {
-    transform: rotate(-5deg) scale(1);
+    transform: scale(1);
   }
 }
 @keyframes chip-in {
@@ -1977,7 +1970,7 @@ a.book__seal:hover {
   100% {
     box-shadow:
       0 0 0 7px var(--field),
-      0 0 0 7px rgba(255, 210, 63, 0);
+      0 0 0 7px rgba(212, 175, 55, 0);
   }
   50% {
     box-shadow:
@@ -1988,7 +1981,7 @@ a.book__seal:hover {
 @keyframes tense {
   0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(255, 210, 63, 0);
+    box-shadow: 0 0 0 0 rgba(212, 175, 55, 0);
   }
   50% {
     box-shadow: 0 0 0 6px var(--coin);
@@ -1997,10 +1990,10 @@ a.book__seal:hover {
 @keyframes nudge {
   0%,
   100% {
-    transform: rotate(-7deg) translateY(0);
+    transform: none;
   }
   50% {
-    transform: rotate(-7deg) translateY(-6px);
+    transform: none;
   }
 }
 @keyframes busy {
@@ -2087,7 +2080,7 @@ a.book__seal:hover {
     border-radius: 14px;
     background: var(--paper-2);
     font-size: 14px;
-    font-weight: 700;
+    font-weight: 600;
   }
   .dial {
     top: 10px;
@@ -2156,7 +2149,7 @@ a.book__seal:hover {
   .consent {
     padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
     border-radius: 22px 22px 0 0;
-    background: #fff;
+    background: var(--paper);
     box-shadow: 0 0 0 3px var(--ink);
   }
   .moments {
@@ -2254,4 +2247,113 @@ a.book__seal:hover {
   html {
     scroll-behavior: auto;
   }
+}
+
+/* ---- neutral page, colour only where it means something ------------------------------------ */
+.how .is-done b,
+.stage--up .stage__delta,
+.chip--yes,
+.call--up,
+.fly--yes,
+.tile--yes .tile__disc,
+.field__you--ahead {
+  color: var(--up-ink);
+}
+.stage--down .stage__delta,
+.chip--no,
+.call--down,
+.fly--no,
+.tile--no .tile__disc {
+  color: var(--down-ink);
+}
+.field__you--ahead {
+  background: var(--up);
+}
+.stage,
+.slip,
+.purse,
+.tile {
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 8px 28px rgba(29, 29, 31, 0.04);
+}
+.sheet {
+  box-shadow: 0 0 0 1px var(--line);
+}
+.nav,
+.strip,
+.tile,
+.sound,
+.connect {
+  color: var(--ink);
+}
+.how li,
+.sound,
+.connect {
+  background: rgba(29, 29, 31, 0.05);
+}
+.how b {
+  background: rgba(29, 29, 31, 0.08);
+}
+.how .is-on {
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.tile {
+  background: var(--paper);
+}
+.slip__btns {
+  box-shadow: none;
+}
+/* Gold is the coin. What merely wanted attention is ink, or the one blue. */
+:focus-visible {
+  outline-color: var(--brand);
+}
+.how .is-on b,
+.tut__steps li::before,
+.steps li::before,
+.slip__start {
+  background: var(--ink);
+  color: var(--paper);
+}
+.slip__start {
+  animation: none;
+}
+.learn {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.tut__go,
+.live--yours {
+  background: var(--brand);
+  color: var(--brand-ink);
+}
+.chip:not(.chip--yes):not(.chip--no):not(.chip--house),
+.practice {
+  background: var(--paper-2);
+}
+.purse__gain,
+.tile__you--won,
+.moment--won,
+.moment--paid {
+  background: var(--up-wash);
+  color: var(--good);
+}
+.moment {
+  border: 0;
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 18px 44px rgba(29, 29, 31, 0.14);
+}
+
+/* The mark is a tile with the two f's joined by one bar; the name is one word. */
+.nav__mark span {
+  transform: none;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+}
+.nav__mark .ff {
+  width: 36px;
+  height: 36px;
 }

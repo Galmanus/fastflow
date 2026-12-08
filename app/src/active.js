@@ -11,6 +11,9 @@ const touch = () => {
 };
 for (const ev of ["pointerdown", "pointermove", "keydown", "touchstart", "wheel", "scroll"]) addEventListener(ev, touch, { passive: true, capture: true });
 document.addEventListener("visibilitychange", () => !document.hidden && last && touch());
+// Inside a frame on our own landing page the person's pointer is mostly outside the frame:
+// that page says so. Only a page of this same site is believed.
+addEventListener("message", (ev) => ev.origin === location.origin && ev.data === "ff-here" && touch());
 
 export const isActive = () => !document.hidden && last > 0 && Date.now() - last < QUIET;
 /** Has a person touched this page at all? The first touch is announced as "sealed-here". */

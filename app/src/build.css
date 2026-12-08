@@ -1,15 +1,7 @@
+@import "./palette.css";
 /* The builders' page. Same paper, ink and coin as the game; black page. */
 :root {
-  --paper: #ffffff;
-  --paper-2: #f5f1ff;
-  --ink: #1b1036;
-  --ink-2: #5d5478;
-  --line: #e6e0f5;
-  --up: #14f195;
-  --up-wash: #dcfcee;
-  --coin: #ffd23f;
-  --coin-edge: #d9a60f;
-  --font: "Gabarito Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Gabarito Variable", system-ui, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 * {
@@ -20,11 +12,16 @@ html {
 }
 body {
   margin: 0;
-  background: #6a2cf5;
+  background: var(--field);
   color: var(--ink);
   font: 500 17px/1.5 var(--font);
   -webkit-font-smoothing: antialiased;
 }
+
+/* The field: violet under a magenta light from the top right and a blue one from the bottom
+   left. It stays put while the page scrolls. */
+
+
 a {
   color: inherit;
   text-underline-offset: 3px;
@@ -42,7 +39,7 @@ a {
   min-height: 64px;
   margin-inline: auto;
   padding-inline: 24px;
-  color: #fff;
+  color: var(--paper);
 }
 .mark .ff {
   flex: none;
@@ -61,7 +58,7 @@ a {
   align-items: center;
   gap: 10px;
   font-size: 27px;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.02em;
   text-decoration: none;
 }
@@ -80,15 +77,15 @@ a {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.16);
   font-size: 15px;
-  font-weight: 700;
+  font-weight: 600;
 }
 .play {
   margin-left: auto;
   padding: 10px 18px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
   color: var(--ink);
-  font-weight: 800;
+  font-weight: 600;
   text-decoration: none;
 }
 
@@ -111,7 +108,7 @@ h1 {
   margin: 0 0 16px;
   font-size: clamp(36px, 4.6vw, 60px);
   line-height: 1;
-  font-weight: 900;
+  font-weight: 700;
   letter-spacing: -0.03em;
 }
 .lede {
@@ -127,7 +124,7 @@ h2 {
   margin: 0 0 10px;
   font-size: 28px;
   line-height: 1.1;
-  font-weight: 800;
+  font-weight: 600;
   letter-spacing: -0.02em;
 }
 section p {
@@ -172,7 +169,7 @@ td code {
   position: relative;
   border-radius: 20px;
   background: var(--ink);
-  color: #fff;
+  color: var(--paper);
 }
 .code pre {
   margin: 0;
@@ -189,7 +186,7 @@ td code {
   border-radius: 999px;
   background: var(--coin);
   color: var(--ink);
-  font: 800 14px var(--font);
+  font: 600 14px var(--font);
   cursor: pointer;
 }
 
@@ -221,9 +218,9 @@ td code {
   border: 0;
   border-radius: 17px;
   background: var(--ink);
-  box-shadow: 0 5px 0 #000;
-  color: #fff;
-  font: 800 17px var(--font);
+  box-shadow: none;
+  color: var(--paper);
+  font: 600 17px var(--font);
   cursor: pointer;
   transition:
     transform 0.12s,
@@ -231,7 +228,7 @@ td code {
 }
 .btn:active {
   transform: translateY(4px);
-  box-shadow: 0 1px 0 #000;
+  box-shadow: none;
 }
 .out {
   max-height: 420px;
@@ -275,11 +272,11 @@ td code {
   margin-left: 8px;
   padding: 5px 12px;
   border-radius: 999px;
-  background: #fff;
+  background: var(--paper);
 }
 .site__h {
   margin: 6px 4px 2px;
-  font: 700 26px/1.1 Georgia, "Times New Roman", serif;
+  font: 600 26px/1.1 Georgia, "Times New Roman", serif;
   color: #26231d;
 }
 .site__p {
@@ -293,7 +290,7 @@ td code {
   height: 720px;
   border: 0;
   border-radius: 28px;
-  background: #6a2cf5;
+  background: var(--field);
 }
 
 @media (max-width: 1020px) {
@@ -333,4 +330,30 @@ td code {
   .api td {
     padding-top: 0;
   }
+}
+
+/* A neutral page in the colours of palette.css. */
+.top {
+  color: var(--ink);
+}
+.tag {
+  background: var(--paper-2);
+  color: var(--ink-2);
+}
+.play {
+  background: var(--brand);
+  color: var(--brand-ink);
+}
+.doc,
+.site {
+  box-shadow: 0 0 0 1px var(--line);
+}
+.mark span {
+  transform: none;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+}
+.mark .ff {
+  width: 34px;
+  height: 34px;
 }

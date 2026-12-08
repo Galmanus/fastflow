@@ -19,7 +19,7 @@ import { Learn } from "./ui/Tutorial.jsx";
 
 const PRACTICE = {
   forced: "Practice mode. These rounds run on a simulated price and nothing here touches Solana.",
-  offline: "Practice mode. The Fast Flow node is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
+  offline: "Practice mode. The fastflow node is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
   engine: "Practice mode. The on-chain rounds are being switched on. Until then these rounds run on a simulated price.",
 };
 
@@ -180,11 +180,11 @@ export default function App() {
     <>
       <nav className="nav">
         <div className="wrap nav__in">
-          <a className="nav__mark" href="#top">
+          <a className="nav__mark" href={EMBED ? "#top" : "/"} aria-label="fastflow, home">
             <Mark />
             <b className="nav__name">
-              <span>Fast Flow</span>
-              <small>Instant prediction exchange</small>
+              <span>fastflow</span>
+              <small>Instant prediction exchange. Post-quantum signed.</small>
             </b>
           </a>
           {!EMBED && (
@@ -233,7 +233,7 @@ export default function App() {
             <Dial
               until={next ? next.lock_ts : closing ? closing.lock_ts : playing ? playing.end_ts : null}
               total={(next || closing || playing)?.round_secs}
-              label={next ? "until it locks" : closing ? "until it starts" : playing ? "to the finish" : "no round"}
+              label={next ? "left to order" : closing ? "until it starts" : playing ? "to the finish" : "no round"}
               tense={tense}
             />
             <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} idle={idle} />
@@ -248,7 +248,7 @@ export default function App() {
               <p className="embed__by">
                 An instant prediction exchange: every order stays sealed until the round settles, and the correct side is paid on its own.{" "}
                 <a className="link" href={location.origin} target="_blank" rel="noreferrer">
-                  How Fast Flow works
+                  How fastflow works
                 </a>
               </p>
             ) : (
@@ -262,7 +262,7 @@ export default function App() {
         <footer className="foot">
           <div className="wrap">
             <p>
-              Fast Flow runs on Solana's test network with test money. Prices come from Binance one-second candles for rounds under five minutes and from
+              fastflow runs on Solana's test network with test money. Prices come from Binance one-second candles for rounds under five minutes and from
               CoinGecko for longer ones. Results and payouts are signed with
               FN-DSA-512 (Falcon) and checked by the Solana program. <a href="/build.html">Put a sealed market in your app</a>
             </p>

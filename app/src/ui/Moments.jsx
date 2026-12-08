@@ -3,7 +3,6 @@ import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
 import { load, upsert, useTickets } from "../tickets.js";
 import { money, times, paid, closed, onChain, tx, clock, calledOff } from "../market.js";
-import { confetti } from "../confetti.js";
 import { sfx, buzz } from "../sfx.js";
 import { share } from "../share.js";
 
@@ -49,7 +48,7 @@ function Count({ to }) {
 function Share({ x }) {
   const [said, setSaid] = useState(null);
   const go = async () => {
-    const how = await share(`My position paid ${x ? times(x) : "out"} on Fast Flow, the instant prediction exchange. Nobody could see my side until the round settled.`, location.origin);
+    const how = await share(`My position paid ${x ? times(x) : "out"} on fastflow, the instant prediction exchange. Nobody could see my side until the round settled.`, location.origin);
     if (how === "shared") return;
     setSaid(how === "copied" ? "Copied. Paste it anywhere" : `Send this link: ${location.host}`);
     setTimeout(() => setSaid(null), how === "copied" ? 2000 : 8000);
@@ -84,7 +83,6 @@ export default function Moments({ markets }) {
       if (now() - m.end_ts > 600) continue; // old news
       push({ id: m.market, kind: won ? "won" : "lost", market: m.market, won, lost, streak: won ? streak() : 0, until: now() + (won ? 90 : 8) });
       if (won) {
-        confetti({ y: innerHeight * 0.42, count: 220, spread: 1.3 });
         sfx.win();
         buzz([30, 50, 30, 50, 90]);
       } else sfx.lose();

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f5f7" />
+    <meta name="color-scheme" content="light" />
+    <meta name="description" content="fastflow is an instant prediction exchange on Solana. Buy or sell the next 10 seconds to 1 hour of Bitcoin, Ethereum or Solana. Every order stays sealed until the round settles, and the correct side is paid on its own. Results and payouts are signed with Falcon, a post-quantum signature verified on chain." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Crect width='44' height='44' rx='11' fill='%231d1d1f'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='4.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15.5 33.5V16.5a5.5 5.5 0 0 1 5.5-5.500h.5'/%3E%3Cpath d='M26.5 33.5V16.5a5.5 5.500 0 0 1 5.5-5.500h.5'/%3E%3Cpath d='M10 21h21.5'/%3E%3C/g%3E%3C/svg%3E" />
+    <title>fastflow: the instant prediction exchange</title>
+    <script>
+      // Links made before the market moved to /app (invites, embeds) still open it.
+      if (/[?&](m|embed|practice|node|round|assets)=/.test(location.search)) location.replace("/app" + location.search + location.hash);
+    </script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="mark" href="/"><svg class="ff" viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="11" fill="#1d1d1f"/><g fill="none" stroke="#fff" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 33.5V16.5a5.5 5.5 0 0 1 5.5-5.500h.5"/><path d="M26.5 33.5V16.5a5.5 5.500 0 0 1 5.5-5.500h.5"/><path d="M10 21h21.5"/></g></svg><span>fastflow</span></a>
+      <nav class="top__nav" aria-label="On this page">
+        <a href="#how">How it works</a>
+        <a href="#sealed">Why sealed</a>
+        <a href="#solana">Why Solana</a>
+        <a href="/build">For builders</a>
+      </nav>
+      <a class="launch" href="/app">Launch app</a>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="hero__say">
+          <p class="hero__live"><i aria-hidden="true"></i>Post-quantum signed. Live on Solana's test network.</p>
+          <h1>Trade the next ten seconds. <span>Sealed until it settles.</span></h1>
+          <p class="hero__lede">
+            fastflow is an instant prediction exchange. Buy or sell the next ten seconds to one hour of Bitcoin, Ethereum or Solana.
+            Every order stays sealed until the round settles, and the correct side is paid from the pool on its own.
+          </p>
+          <p class="hero__go">
+            <a class="cta" href="/app">Launch app</a>
+            <a class="ghost" href="#how">How it works</a>
+          </p>
+          <ul class="hero__zero">
+            <li><b>Post-quantum signed</b>Falcon checks every result and payout on Solana.</li>
+            <li><b>A wallet at the first tap</b>No sign-up, nothing to install.</li>
+            <li><b>$100 a position</b>Up to $1,000 in one order.</li>
+          </ul>
+        </div>
+        <div class="hero__live-round">
+          <p class="hero__hint">The live market. Trade it right here.</p>
+          <div class="device">
+            <iframe id="frame" title="The live fastflow market" allow="clipboard-write; web-share"></iframe>
+          </div>
+        </div>
+      </section>
+
+      <div class="sheet">
+        <section id="how" class="block">
+          <h2>How a round works</h2>
+          <ol class="steps">
+            <li class="steps__buy">
+              <b>1</b>
+              <h3>Buy or Sell</h3>
+              <p>Pick a market and a length. Buy if you think the price closes higher, Sell if you think it closes lower. One tap opens the position.</p>
+            </li>
+            <li class="steps__run">
+              <b>2</b>
+              <h3>The round runs</h3>
+              <p>You watch the live price against the price the round started at, and what your position is worth if it closes now.</p>
+            </li>
+            <li class="steps__pay">
+              <b>3</b>
+              <h3>The correct side is paid</h3>
+              <p>Everything paid into the round goes to the positions on the correct side, split evenly. Your share lands in your wallet on its own.</p>
+            </li>
+          </ol>
+        </section>
+
+        <section id="sealed" class="block">
+          <h2>Why every order is sealed</h2>
+          <div class="versus">
+            <div class="versus__open">
+              <h3>On an open book</h3>
+              <p>The last trader to arrive reads everyone else. A large order is copied or traded against before the round even starts, and the payout is known to whoever looks last.</p>
+            </div>
+            <div class="versus__sealed">
+              <h3>On fastflow</h3>
+              <p>An order reaches Solana as a sealed commitment. Nobody can see which side you took, not even us, until the round has ended. The fewer positions on your side, the more the correct side is paid.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="solana" class="block">
+          <h2>Why this runs on Solana</h2>
+          <div class="facts">
+            <p><strong>A ten-second round needs a fast chain.</strong> Each position is its own Solana transaction, and every order is sealed on chain before the round starts.</p>
+            <p><strong>The program holds the pool.</strong> The money of each round sits in an account the program owns, and a payout needs the winner's own signature.</p>
+            <p><strong>Results are signed with Falcon.</strong> FN-DSA-512, a post-quantum signature, verified by the Solana program itself on every result and every payout.</p>
+          </div>
+        </section>
+
+        <section class="block block--end">
+          <div>
+            <h2>Put this market in your own app</h2>
+            <p>One line of HTML embeds the live round. An open API serves the rounds and takes sealed orders.</p>
+          </div>
+          <p class="block__go">
+            <a class="cta" href="/app">Launch app</a>
+            <a class="ghost" href="/build">For builders</a>
+          </p>
+        </section>
+
+        <p class="fine">
+          fastflow runs on Solana's test network today. The dollars are test dollars: free, and worth nothing outside this site.
+        </p>
+      </div>
+    </main>
+
+    <script type="module" src="/src/home.js"></script>
+  </body>
+</html>

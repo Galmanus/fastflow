@@ -7,8 +7,8 @@ const page = (name) => new URL(`./${name}.html`, import.meta.url).pathname;
 export default defineConfig({
   plugins: [react()],
   base: process.env.VITE_BASE || "/",
-  // Two pages: the game, and the one for builders.
-  build: { outDir: "dist", emptyOutDir: true, rollupOptions: { input: { main: page("index"), build: page("build") } } },
+  // Three pages: the landing page, the market, and the one for builders.
+  build: { outDir: "dist", emptyOutDir: true, rollupOptions: { input: { home: page("index"), main: page("app"), build: page("build") } } },
   // falcon-wasm/pkg lives next to app/, one level up.
   server: { fs: { allow: [".."] } },
 });
