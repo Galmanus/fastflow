@@ -1,4 +1,4 @@
-# Fast Flow
+# fastflow
 
 **An instant prediction exchange: markets that settle in seconds, and every order sealed until they do.** Buy (long) or sell
 (short) the next 10 seconds, 1 minute, 5 minutes or 1 hour of SOL, BTC or ETH. Every position is sealed on Solana until its round
@@ -6,8 +6,9 @@ settles, so nobody can copy it or trade against it, and the correct side is paid
 
 Built for the Solana Foundation Perps and Prediction Markets hackathon, on top of the Vineland privacy layer.
 
-- Trade it: https://vineland-sealed.vercel.app (Solana devnet, test dollars, no wallet needed)
-- Put it in your own page: https://vineland-sealed.vercel.app/build.html
+- What it is, with the live market in the page: https://vineland-sealed.vercel.app
+- Trade it: https://vineland-sealed.vercel.app/app (Solana devnet, test dollars, no wallet needed)
+- Put it in your own page: https://vineland-sealed.vercel.app/build
 - Program on devnet: [`BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N`](https://explorer.solana.com/address/BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N?cluster=devnet)
 
 ## The problem
@@ -25,7 +26,7 @@ Pointed at a sealed market, the same bot found 0 signals of a side and did not t
 Who it is for: people who trade short markets and are tired of being the signal, and the communities, wallets and trading apps that
 want to offer a pool their own users can trust.
 
-## What Fast Flow does
+## What fastflow does
 
 1. **The book locks before the round starts.** There is no last second, so speed is worth nothing.
 2. **Every position is sealed.** Solana records a 32-byte commitment and the payment, never the side. The side is locked in time
@@ -38,15 +39,17 @@ The page is a small trading screen built around that:
 
 - **A market selector**: SOL, BTC or ETH, by 10 s, 1 min, 5 min or 1 h. A market is opened on Solana when someone asks for it and
   stops being opened when nobody is watching.
-- **An order ticket**: type an amount, tap Buy or Sell, and the ticket says what the correct side gets back as the book stands. An amount fills whole positions of $0.98, 10 at most in one order. The pool is
+- **An order ticket**: type an amount, tap Buy or Sell, and the ticket says what the correct side gets back as the book stands. A position is $100 and one order takes up to ten, so an order is $100 to $1,000. The pool is
   split evenly between the positions on the correct side and nobody can count them in advance, so the ticket shows the honest range, not a price.
 - **A sealed book**: every position of the next round as Solana holds it, a seal and what it cost, each one a link to its
   transaction. A side shows only on your own lines, read from your own device.
 - **Money on screen the whole way**: while a round runs, a tag on the price says what your positions are worth, net, if it closed now. The result says the net amount and how many of the other positions you beat, and the settled strip carries your P&L.
+- **A landing page**: what the exchange is, why orders are sealed and why it runs on Solana, with the live market in a frame
+  beside the words. A visitor can trade there, or open the market itself with one button.
 - **A drawn guide**: how a market works in four pictures, and what the correct side is paid in three worked cases (4 positions and
   2 correct pay 2.00x; 10 and 2 pay 5.00x; 10 and 8 pay 1.25x), computed from the position's cost.
 - **An invite that goes anywhere**: a QR code, WhatsApp, Telegram, X, email, SMS, the phone's own share sheet or the plain link. The
-  link names its market (`?m=BTC-10`) and opens it on any phone, with no wallet and no sign-up.
+  link names its market (`/app?m=BTC-10`) and opens it on any phone, with no wallet and no sign-up.
 
 One tap is enough to start: the page makes a wallet in the browser and the relayer pays the fees, so a newcomer needs no SOL, no
 extension and no sign-up.
@@ -126,7 +129,7 @@ C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public
 
 ## What a position reveals
 
-| | An open market | Fast Flow |
+| | An open market | fastflow |
 |---|---|---|
 | Which side you took | Public the moment you trade | Hidden until the round ends |
 | How the pool is splitting | Public, live | Hidden until the round ends, from the operator too |
@@ -140,9 +143,16 @@ The limits, plainly:
 - After a round ends, the node that pays the correct side can read the side of every position that asked to be paid on its own, the
   expired ones included.
 - Only the correct side opens its positions, so a position that never opens was most likely on the other side.
-- Position size is fixed: a position costs $0.98 (the pool's note less its fee, read on chain by the program) and is one
-  transaction. An order of 5 positions sealed in 7.3 s; an order of 20 was tried and 4 landed before the round locked, so the
-  page fills 10 at most. Orders of $100 or $1,000 need positions of variable size paid pro rata, which is a program change.
+- Position size is fixed per pool: a market reads it from the Vineland pool it names (the note less the fee). Markets opened
+  since 8 Dec 2026 name a pool with a $100 note and no fee
+  ([`GZH4yfcg…`](https://explorer.solana.com/address/GZH4yfcgYwMmQq7gj1VSixeDmKV8BAQSzGN1EZLjSVsp?cluster=devnet)), so a position
+  is $100 and each one is its own transaction. An order of ten ($1,000) sealed in 15.3 s in a one-minute round; the page fills ten
+  at most. Free-form sizes need positions of variable size paid pro rata, which is a program change. The measurements further
+  down were taken on the first pool, whose position was $0.98.
+- A payout is not private. It lands in the token account that paid for the position
+  (`app/src/autocollect.js`, `vsm.rs` `destination`), and the claim names the ticket, so the two are linked on chain even though
+  the program would pay any account the trader's Falcon key signs for. Shielding winnings means claiming into the Vineland pool
+  and withdrawing from its anonymity set later: whole notes need no program change, and it is not built.
 - A position cannot be sold before the round ends. It is a sealed parimutuel pool, not an order book: there is no price to sell at
   until the sides open.
 - There is one price source per round length and one oracle key. The node, the oracle and the collector run on one machine today.
@@ -158,8 +168,8 @@ The limits, plainly:
 
 ## The engine for other apps
 
-The site is one client of an open HTTP API. `?embed=1` renders the round alone for an iframe, and
-[`/build.html`](https://vineland-sealed.vercel.app/build.html) shows it running inside another page with the snippet and the routes.
+The site is one client of an open HTTP API. `/app?embed=1` renders the round alone for an iframe, and
+[`/build`](https://vineland-sealed.vercel.app/build) shows it running inside another page with the snippet and the routes.
 A position reaches the API as a commitment. Its side reaches the API only inside a note that stays locked until the round ends.
 
 Where this goes: any app that wants an instant market for its own users (a wallet, a community, a trading app) asks the engine for
