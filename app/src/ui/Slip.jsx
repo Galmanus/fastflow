@@ -1,25 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
-import { money, sideName, onChain, tx } from "../market.js";
+import { money, sideName, onChain, tx, payRange } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
 import { asksWallet, finishSetup, placeCall, topUp, warmingUp } from "../play.js";
 import { sfx, wake, buzz } from "../sfx.js";
 import { share } from "../share.js";
 import { Up, Down, Arrow } from "./icons.jsx";
+import Book from "./Book.jsx";
+
+// How many positions one tap opens.
+const SIZES = [1, 2, 5];
 
 const WHY = {
-  locked: "That round just started, so your pick was not placed. Tap again for the next one.",
-  funds: "You are out of play dollars. Tap again in a moment.",
-  none: "No round is taking picks right now.",
+  locked: "That round just started, so your position was not placed. Tap again for the next one.",
+  funds: "You are out of test dollars. Tap again in a moment.",
+  none: "No round is open right now.",
 };
-/** One tap to bring someone into the round the player is waiting for: more picks, bigger pot. */
+/** One tap to bring someone into the round the player is waiting for: more positions, bigger pool. */
 function Invite({ asset }) {
   const [said, setSaid] = useState(null);
   // Inside another site's page, the link goes to that page.
   const url = (document.documentElement.classList.contains("embed") && document.referrer) || location.origin;
   const go = async () => {
-    const how = await share(`Up or down? I sealed my pick on the next ${asset} round. Nobody can see a side until the round ends. Pick yours before it starts.`, url);
+    const how = await share(`Up or down? I sealed my position on the next ${asset} round. Nobody can see a side until the round ends. Take yours before it locks.`, url);
     if (how === "shared") return;
     setSaid(how === "copied" ? "Link copied. Send it before the round starts" : `Send this link: ${url.replace(/^https?:\/\//, "")}`);
     setTimeout(() => setSaid(null), how === "copied" ? 2500 : 8000);
@@ -34,7 +38,7 @@ function Invite({ asset }) {
 const explain = (e) =>
   WHY[e.code] ||
   (e.unknown
-    ? "Could not reach Sealed. If your pick went through, it shows up here once you are back online."
+    ? "Could not reach Sealed. If your position went through, it shows up here once you are back online."
     : e.unanswered
     ? "Could not reach Sealed, so nothing was placed. Check your connection and tap again."
     : e.status >= 500
@@ -43,7 +47,7 @@ const explain = (e) =>
         ? "You closed the wallet window. Nothing was placed."
         : e.message);
 
-// A coin leaves the balance for the button that was tapped: a pick is paid for.
+// A coin leaves the balance for the button that was tapped: a position is paid for.
 function spend(to) {
   const from = document.querySelector(".purse .coin");
   if (!from || !to || matchMedia("(prefers-reduced-motion: reduce)").matches) return 0;
@@ -63,7 +67,7 @@ function spend(to) {
   return 300;
 }
 
-// A chip leaves the button and lands on the stub: the pick, on its way to being sealed.
+// A chip leaves the button and lands on the stub: the position, on its way to being sealed.
 function fly(from, to, side, delay = 0) {
   if (!from || !to || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const a = from.getBoundingClientRect();
@@ -89,17 +93,18 @@ function fly(from, to, side, delay = 0) {
 function picked(list) {
   const ups = list.filter((x) => x.side === "yes").length;
   const downs = list.length - ups;
-  if (ups && downs) return `You picked ${ups} Up and ${downs} Down.`;
+  if (ups && downs) return `Your positions: ${ups} Up, ${downs} Down.`;
   const side = ups ? "Up" : "Down";
-  return list.length === 1 ? `You picked ${side}.` : `You picked ${side} ${list.length} times.`;
+  return list.length === 1 ? `Your position: ${side}.` : `Your position: ${list.length} on ${side}.`;
 }
 
-// The next round: one question, two buttons. A tap is a sealed pick.
+// The next round: one question, two buttons. A tap is a sealed position.
 export default function Slip({ asset, next, length, wallet, balance, idle }) {
   const tickets = useTickets();
   const [busy, setBusy] = useState(null);
   const [note, setNote] = useState(null);
   const [consent, setConsent] = useState(null);
+  const [size, setSize] = useState(1);
   const stub = useRef(null);
   const round = useRef(next);
   round.current = next;
@@ -112,10 +117,10 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   const fresh = tickets.length === 0 && (!wallet || wallet.kind === "play"); // never played on this device
   const latest = placed.reduce((a, b) => (!a || (b.created || 0) >= (a.created || 0) ? b : a), null);
 
-  // Play dollars, and the permission to place picks from them. Returns false when it
+  // Play dollars, and the permission to place positions from them. Returns false when it
   // stops to ask first, because the player's own wallet is about to open.
   async function ready(w, side, start, force) {
-    const funded = balance?.exists && balance.balance >= cost && balance.allowance >= cost;
+    const funded = balance?.exists && balance.balance >= cost * size && balance.allowance >= cost * size;
     if (funded && !start && !force) return true;
     const s = start || (await node.playStart(w.address));
     if (s.ready) return true;
@@ -124,7 +129,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
       setConsent({ side, start: s });
       return false;
     }
-    setNote({ kind: "info", text: w.kind === "own" && asks ? "Approve it in your wallet." : "Getting your play dollars." });
+    setNote({ kind: "info", text: w.kind === "own" && asks ? "Approve it in your wallet." : "Getting your test dollars." });
     await finishSetup(s, w.address);
     return true;
   }
@@ -142,30 +147,38 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
     try {
       const w = wallet || current() || (await playWallet());
       if (warmingUp()) {
-        // The play dollars were already on their way when the tap came.
-        setNote({ kind: "info", text: "Getting your play dollars." });
+        // The test dollars were already on their way when the tap came.
+        setNote({ kind: "info", text: "Getting your test dollars." });
         await warmingUp();
       }
       if (!(await ready(w, side, start, false))) return;
+      let sealed = 0;
       for (let attempt = 0; ; attempt++) {
         const r = round.current;
         if (!r) throw Object.assign(new Error(WHY.none), { code: "none" });
-        setNote({ kind: "info", text: "Sealing your pick." });
-        try {
-          await placeCall(r, side, w.address);
-          break;
-        } catch (e) {
-          // Out of play dollars or of permission: set up once more, then try again.
-          if (attempt || (e.code !== "approve" && e.code !== "funds")) throw e;
-          if (!(await ready(w, side, null, true))) return;
-        }
+        setNote({ kind: "info", text: size > 1 ? `Sealing ${size} positions.` : "Sealing your position." });
+        // Each position is its own seal and its own transaction; they go out together.
+        const sent = await Promise.allSettled(Array.from({ length: size }, () => placeCall(r, side, w.address)));
+        sealed = sent.filter((x) => x.status === "fulfilled").length;
+        if (sealed) break;
+        const e = sent[0].reason;
+        // Out of test dollars or of permission: set up once more, then try again.
+        if (attempt || (e.code !== "approve" && e.code !== "funds")) throw e;
+        if (!(await ready(w, side, null, true))) return;
       }
       sfx.seal();
       buzz(24);
-      const ok = { kind: "ok", text: `Sealed in ${((performance.now() - t0) / 1000).toFixed(1)} s. Nobody can see that you picked ${sideName(side)}.` };
+      const took = ((performance.now() - t0) / 1000).toFixed(1);
+      const ok = {
+        kind: "ok",
+        text:
+          sealed < size
+            ? `${sealed} of ${size} sealed in ${took} s. The rest did not go through and cost nothing.`
+            : `Sealed in ${took} s. Nobody can see that you took ${sideName(side)}.`,
+      };
       setNote(ok);
       setTimeout(() => setNote((n) => (n === ok ? null : n)), 5000);
-      if (balance && balance.balance - cost < 2 * cost) topUp(w.address);
+      if (balance && balance.balance - cost * sealed < 5 * cost) topUp(w.address);
     } catch (e) {
       setNote({ kind: "err", text: explain(e) });
     } finally {
@@ -173,16 +186,32 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
     }
   }
 
+  // What being right pays back, as the book stands now: for the positions already held,
+  // else for the tap about to be made. The pool is split between winners nobody can count.
+  let pays = null;
+  if (next && Number(next.pot) > 0) {
+    const seed = Number(next.seed_per_side ?? 1);
+    const pool = Number(next.pot);
+    const count = Number(next.sealed_count);
+    const held = { yes: placed.filter((x) => x.side === "yes").length, no: placed.filter((x) => x.side === "no").length };
+    if (placed.length)
+      pays = ["yes", "no"]
+        .filter((side) => held[side])
+        .map((side) => ({ side, n: held[side], range: payRange(pool, count, seed, held[side], held[side === "yes" ? "no" : "yes"]) }));
+    else pays = [{ side: null, n: size, range: payRange(pool + size * cost, count + size, seed, size, 0) }];
+  }
+  const back = ([lo, hi]) => (lo === hi ? `$${money(lo)}` : `$${money(lo)} to $${money(hi)}`);
+
   const grant = consent?.start.grant || {};
   const rest = !next
     ? idle || WHY.none
     : placed.length
-      ? "Your round starts when the clock hits zero. Every pick that joins grows the pot."
+      ? "Sealed. Your round starts when the clock hits zero."
       : fresh
         ? balance?.exists && balance.balance >= cost
-          ? `Tap one to play. It is free: you have $${money(balance.balance)} in play dollars.`
-          : "Tap one to play. It is free and needs no wallet."
-        : `A pick costs $${money(cost)} in play dollars. Winners split the pot.`;
+          ? `Tap one to take a position. It is free: you have $${money(balance.balance)} in test dollars.`
+          : "Tap one to take a position. It is free and needs no wallet."
+        : `A position costs $${money(cost)} in test dollars. Winners split the pool.`;
 
   return (
     <aside className="slip" aria-label="Next round">
@@ -198,16 +227,16 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
             {Number(grant.mint) > 0 && (
               <>
                 {" "}
-                gives you <strong>${money(grant.mint)}</strong> in free play dollars and
+                gives you <strong>${money(grant.mint)}</strong> in free test dollars and
               </>
             )}{" "}
-            lets Sealed place picks from them for you
+            lets Sealed open positions from them for you
             {Number(grant.approve) > 0 && (
               <>
                 , up to <strong>${money(grant.approve)}</strong>
               </>
             )}
-            . After that a pick is one tap and costs you no SOL. You can revoke it in your wallet.
+            . After that a position is one tap and costs you no SOL. You can revoke it in your wallet.
           </p>
           <div className="consent__row">
             <button className="btn btn--go" onClick={(e) => go(consent.side, consent.start, e.currentTarget)}>
@@ -219,8 +248,25 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
           </div>
         </div>
       ) : (
-        <div className="slip__btns">
-          {fresh && next && <span className="slip__start">Start here</span>}
+        <>
+          <div className="ticket">
+            <div className="pick pick--size" role="radiogroup" aria-label="Positions per tap">
+              {SIZES.map((n) => (
+                <button key={n} role="radio" aria-checked={n === size} className={n === size ? "is-on" : ""} disabled={!!busy} onClick={() => setSize(n)}>
+                  {n}x
+                </button>
+              ))}
+            </div>
+            <p className="ticket__pays">
+              {!pays
+                ? `$${money(cost * size)} in.`
+                : pays[0].side
+                  ? pays.map((x) => `If ${sideName(x.side)} wins: ${back(x.range)} back for $${money(x.n * cost)} in.`).join(" ")
+                  : `$${money(cost * size)} in. Right pays back ${back(pays[0].range)}.`}
+            </p>
+          </div>
+          <div className="slip__btns">
+            {fresh && next && <span className="slip__start">Start here</span>}
           <button className={`call call--up${busy === "yes" ? " call--busy" : ""}`} disabled={!next || !!busy} onClick={(e) => go("yes", null, e.currentTarget)}>
             <Up />
             <strong>Up</strong>
@@ -231,7 +277,8 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
             <strong>Down</strong>
             <small>price ends lower</small>
           </button>
-        </div>
+          </div>
+        </>
       )}
 
       <p className={`slip__note${note ? ` slip__note--${note.kind}` : ""}`} aria-live="polite">
@@ -245,26 +292,13 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
           </>
         )}
       </p>
-      {next && placed.length > 0 && !consent && !busy && <Invite asset={asset} />}
+      {next && !consent && <Book round={next} mine={mine} cost={cost} />}
 
       <div className="slip__stub" ref={stub}>
-        {mine.length ? (
-          <div className="slip__mine">
-            <span>Your picks</span>
-            <ul>
-              {mine.map((x) => (
-                <li key={x.commitment} className={`chip chip--mine chip--${x.side}${x.state === "sending" ? " chip--pending" : ""}`}>
-                  <Arrow side={x.side} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <span className="slip__hint">Your picks show up here.</span>
-        )}
+        {next && placed.length > 0 && !consent ? <Invite asset={asset} /> : <span className="slip__hint">Sides open when the round ends.</span>}
         {next && (
           <span className="slip__pot">
-            Prize pot <strong key={next.pot}>${money(next.pot)}</strong>
+            Pool <strong key={next.pot}>${money(next.pot)}</strong>
           </span>
         )}
       </div>

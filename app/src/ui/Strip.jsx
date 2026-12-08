@@ -23,7 +23,7 @@ export default function Strip({ past, t }) {
                 : p
                   ? `paid ${times(p.x)}`
                   : t < m.reveal_end_ts
-                    ? "opening picks"
+                    ? "opening positions"
                     : "no winner";
             const Tile = onChain(m.resolve_sig) ? "a" : "div";
             const link = onChain(m.resolve_sig) ? { href: tx(m.resolve_sig), target: "_blank", rel: "noreferrer", title: "The signed result on Solana" } : {};

@@ -64,7 +64,7 @@ export async function playWallet() {
     try {
       pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
     } catch {
-      throw new Error("This browser cannot make a play wallet. Connect Solflare to play.");
+      throw new Error("This browser cannot make a wallet of its own. Connect your own wallet instead.");
     }
     const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
     p = { address: b58encode(pub), jwk: await crypto.subtle.exportKey("jwk", pair.privateKey) };

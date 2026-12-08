@@ -46,6 +46,12 @@ export const GUARD = 5;
 
 export const isRound = (m) => Number(m.round_secs) > 0;
 
+/** A round length as a market tab reads it. */
+export const tierName = (secs) => (secs < 60 ? `${secs} s` : secs < 3600 ? `${secs / 60} min` : `${secs / 3600} h`);
+/** A round length inside a sentence. */
+export const span = (secs) =>
+  secs < 60 || secs % 60 ? `${secs} seconds` : secs === 60 ? "one minute" : secs === 3600 ? "one hour" : `${secs / 60} minutes`;
+
 // The oracle settles a round only on a price dated within 90 s of the moment it is for,
 // and gives up on that moment 30 s later (client/src/bin/vsm.rs). Past that, with a margin
 // for the answer to reach the page, the round can no longer be settled: it is called off
@@ -58,14 +64,14 @@ export const calledOff = (m, t) =>
   (m.stage === "void" || (m.price_open == null && t > m.lock_ts + OFF_SECS) || t > m.end_ts + OFF_SECS);
 
 /**
- * The rounds of one asset at time `t` (node clock):
+ * The rounds of one asset, of one length when `secs` is given, at time `t` (node clock):
  *   next       takes calls now
  *   playing    started, not finished
  *   finishing  time is up, the final price is not signed yet
  *   past       has a result, newest first
  */
-export function view(markets, asset, t) {
-  const mine = (markets || []).filter((m) => isRound(m) && assetOf(m) === asset);
+export function view(markets, asset, t, secs = null) {
+  const mine = (markets || []).filter((m) => isRound(m) && assetOf(m) === asset && (!secs || Number(m.round_secs) === secs));
   const live = mine.filter((m) => !m.outcome && m.stage !== "void");
   const first = (list, key) => list.sort((a, b) => key(a) - key(b))[0] || null;
   return {
@@ -85,4 +91,17 @@ export function paid(m, t) {
   if (!Number(m.share) && t < m.reveal_end_ts) return null;
   const share = Number(m.share) || Math.floor(Number(m.pot) / m.winners);
   return { share, x: share / Number(m.ticket_amount) };
+}
+
+/**
+ * What `own` positions on one side are paid back in all if that side wins, as the book
+ * stands: the pool is split evenly between the winning positions, and nobody can see how
+ * many of the others are on that side. The house seeds `seed` on each side, so the winners
+ * number at least own + seed and at most everything but the other side's seed and the
+ * `other` positions this trader holds against it. Base units: [low, high].
+ */
+export function payRange(pool, count, seed, own, other) {
+  const few = own + seed;
+  const many = Math.max(few, count - seed - other);
+  return [Math.floor((own * pool) / many), Math.floor((own * pool) / few)];
 }

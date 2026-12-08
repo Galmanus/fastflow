@@ -13,6 +13,14 @@ export const Down = (p) => (
 
 export const Arrow = ({ side, ...p }) => (side === "yes" ? <Up {...p} /> : <Down {...p} />);
 
+// A closed padlock: a position nobody can read yet.
+export const Seal = (p) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" {...p}>
+    <path d="M8 10.500V8a4 4 0 0 1 8 0v2.500" fill="none" stroke="currentColor" strokeWidth="2.600" strokeLinecap="round" />
+    <rect x="5" y="10.500" width="14" height="10" rx="3" fill="currentColor" />
+  </svg>
+);
+
 export const Sound = ({ on }) => (
   <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
     <path d="M4 9.5v5h3.500l4.500 4v-13l-4.500 4z" fill="currentColor" />

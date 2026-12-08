@@ -32,7 +32,7 @@ function useCount(target) {
   return v;
 }
 
-// The player's play dollars, top right: the number that moves when they win.
+// The player's test dollars, top right: the number that moves when they win.
 export default function Purse({ wallet, balance, live }) {
   const [open, setOpen] = useState(false);
   const [sound, setS] = useState(soundOn);
@@ -77,7 +77,7 @@ export default function Purse({ wallet, balance, live }) {
         <button className={`purse${gain > 0 ? " purse--gain" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}>
           <i className="coin" aria-hidden="true" />
           <span className="purse__amount">{shown == null ? "\u2026" : `$${money(shown)}`}</span>
-          <span className="purse__who">{wallet.kind === "play" ? "Play wallet" : short(wallet.address)}</span>
+          <span className="purse__who">{wallet.kind === "play" ? "Browser wallet" : short(wallet.address)}</span>
           {gain ? (
             <span className={`purse__gain${gain < 0 ? " purse__gain--out" : ""}`} key={gain}>
               {gain > 0 ? "+" : "\u2212"}${money(Math.abs(gain))}
@@ -93,8 +93,8 @@ export default function Purse({ wallet, balance, live }) {
         <div className="purse__menu">
           <p>
             {wallet.kind === "play"
-              ? "Your play wallet lives in this browser. It holds play dollars on Solana's test network, nothing of value."
-              : `${wallet.name} is connected. Calls are placed from its play dollars on Solana's test network.`}
+              ? "Your wallet lives in this browser. It holds test dollars on Solana's test network, nothing of value."
+              : `${wallet.name} is connected. Positions are opened from its test dollars on Solana's test network.`}
           </p>
           {live && balance?.exists && (
             <a href={addr(balance.token_account)} target="_blank" rel="noreferrer">
@@ -108,7 +108,7 @@ export default function Purse({ wallet, balance, live }) {
                 connectOwn().catch(() => {});
               }}
             >
-              Play from Solflare instead
+              Use my own wallet instead
             </button>
           ) : (
             <>
@@ -118,7 +118,7 @@ export default function Purse({ wallet, balance, live }) {
                   playWallet().catch(() => {});
                 }}
               >
-                Use the play wallet instead
+                Use the browser wallet instead
               </button>
               <button
                 onClick={() => {

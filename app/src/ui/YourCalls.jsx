@@ -7,22 +7,22 @@ import { current, playWallet } from "../wallet.js";
 import { hhmm, pubkeyHex, sideName, onChain, tx, calledOff } from "../market.js";
 import { Arrow } from "./icons.jsx";
 
-// What a pick means to its owner right now. The program's rules
-// (programs/vineland-market/src/lib.rs): a winner opens the pick before the opening window
+// What a position means to its owner right now. The program's rules
+// (programs/vineland-market/src/lib.rs): a winner opens the position before the opening window
 // ends and is paid after it. The node does both on its own; "Collect" is the way by hand.
 function status(t, m, now) {
   if (t.state === "sending") return ["Sealing.", null];
   if (t.state === "paid" || t.auto === "paid") return ["Won and paid.", null];
-  if (t.state === "refunded") return ["Called off. Your pick is back in your wallet.", null];
+  if (t.state === "refunded") return ["Called off. Your position is back in your wallet.", null];
   if (!m) return [t.result === "won" ? "Won." : t.result === "lost" ? "Lost. It stays sealed for good." : "Sealed.", null];
-  if (calledOff(m, now)) return ["Called off: no price arrived in time. Your pick is refunded on its own.", null];
+  if (calledOff(m, now)) return ["Called off: no price arrived in time. Your position is refunded on its own.", null];
   const lock = m.lock_ts ?? m.close_ts;
   const end = m.end_ts ?? m.close_ts;
-  if (!m.outcome) return [now < lock ? "Sealed. Waiting for the start." : now < end ? "In play." : "Waiting for the final price.", null];
+  if (!m.outcome) return [now < lock ? "Sealed. Waiting for the start." : now < end ? "Live." : "Waiting for the final price.", null];
   if (t.side !== m.outcome) return ["Lost. It stays sealed for good.", null];
-  if (t.state === "revealed") return [now < m.reveal_end_ts ? "Won. Opened, and paid when the pot is split." : "Won. Paying out now.", now >= m.reveal_end_ts ? "pay" : null];
+  if (t.state === "revealed") return [now < m.reveal_end_ts ? "Won. Opened, and paid when the pool is split." : "Won. Paying out now.", now >= m.reveal_end_ts ? "pay" : null];
   if (t.auto === "waiting" || t.auto === "revealed") return ["Won. Your share is on its way.", null];
-  return now < m.reveal_end_ts ? ["Won. Collect it before the pot is split.", "collect"] : ["Won, but the time to collect ran out.", null];
+  return now < m.reveal_end_ts ? ["Won. Collect it before the pool is split.", "collect"] : ["Won, but the time to collect ran out.", null];
 }
 
 function Call({ t, m, now }) {
@@ -35,7 +35,7 @@ function Call({ t, m, now }) {
     setErr(null);
     try {
       const key = keyOf(t);
-      if (!key) throw new Error("The key for this pick is not on this device.");
+      if (!key) throw new Error("The key for this position is not on this device.");
       const owner = (current() || (await playWallet())).address;
       const f = await falcon();
       const { token_account } = await node.destination(owner);
@@ -83,7 +83,7 @@ function Call({ t, m, now }) {
         <p className="mycall__links">
           {onChain(t.bet_tx) && (
             <a href={tx(t.bet_tx)} target="_blank" rel="noreferrer">
-              The pick
+              The position
             </a>
           )}
           {onChain(t.reveal_tx) && (
@@ -114,7 +114,7 @@ export default function YourCalls({ markets }) {
   const by = Object.fromEntries((markets || []).map((m) => [m.market, m]));
   return (
     <section className="sheet__part" id="your-calls">
-      <h2>Your picks</h2>
+      <h2>Your positions</h2>
       <p className="lede">
         Kept on this device only. Your side, your salt and your key never left it.{" "}
         <button className="link" onClick={backup}>

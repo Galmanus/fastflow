@@ -68,7 +68,9 @@ const real = {
     return h;
   },
   // `active=1` is what asks the engine to keep opening rounds: only while somebody is here.
-  markets: () => call("GET", `/api/markets${isActive() ? "?active=1" : ""}`),
+  // With an asset and a round length, it asks for that market alone.
+  markets: (asset, secs) =>
+    call("GET", `/api/markets${isActive() ? `?active=1${asset ? `&asset=${asset}` : ""}${secs ? `&secs=${secs}` : ""}` : ""}`),
   tickets: (market) => call("GET", `/api/market/${market}/tickets`),
   price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
   history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),
@@ -237,11 +239,11 @@ function practiceNode() {
     },
     bet: async (id, c, _mode, owner) => {
       const where = byId.get(id);
-      if (!owner) fail("wallet", "Connect a wallet to play");
+      if (!owner) fail("wallet", "Connect a wallet first");
       if (!where) fail("market", "No such round");
       if (where[1] - T() < 4) fail("locked", "This round just locked");
-      if (purse.allowance < TICKET) fail("approve", "Approve play dollars first");
-      if (purse.balance < TICKET) fail("funds", "Not enough play dollars");
+      if (purse.allowance < TICKET) fail("approve", "Approve test dollars first");
+      if (purse.balance < TICKET) fail("funds", "Not enough test dollars");
       const job = Math.random().toString(16).slice(2);
       jobs.set(job, { t0: Date.now(), c, id });
       return { job, position: 0, mode: "fast" };

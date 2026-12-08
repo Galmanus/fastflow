@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
-import { usd, clock, sideName, calledOff } from "../market.js";
+import { usd, clock, sideName, calledOff, tierName } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { sfx } from "../sfx.js";
 import Arena from "./Arena.jsx";
@@ -46,7 +46,7 @@ function useReadings(asset) {
 
 // The round being played, as a playing field: the start price is the line across the
 // middle, Up owns the top half and Down the bottom, and the ball is the price.
-export default function Stage({ asset, assets, onAsset, rounds, idle }) {
+export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs, rounds, idle }) {
   const { playing, finishing, next, past } = rounds;
   const t = useNow(200);
   const readings = useReadings(asset);
@@ -113,7 +113,7 @@ export default function Stage({ asset, assets, onAsset, rounds, idle }) {
     you =
       mine.length === 1
         ? `Your ${sideName(mine[0].side)} ${done ? (ahead ? "won" : "lost") : ahead ? "is winning" : "is behind"}`
-        : `${ahead} of your ${mine.length} picks ${done ? "won" : "are winning"}`;
+        : `${ahead} of your ${mine.length} positions ${done ? "won" : "are winning"}`;
   }
 
   // Your side taking the lead, or losing it, is heard as well as seen.
@@ -128,23 +128,23 @@ export default function Stage({ asset, assets, onAsset, rounds, idle }) {
   const tense = r === playing && mine.length > 0 && r.end_ts - t <= 10 && r.end_ts - t > 0;
 
   // What this round is to the person looking at it.
-  const status = !r ? null : stamped ? "Finished" : finishing ? "Finishing" : mine.length ? "Your round" : "Playing now";
+  const status = !r ? null : stamped ? "Finished" : finishing ? "Finishing" : mine.length ? "Your round" : "Live now";
   // A round you are not in: say so, and say where to act.
   const hint =
     !r || stamped || finishing || mine.length
       ? null
       : queued
         ? "Your round is next. It starts when this one ends."
-        : "This round is closed. Pick a side for the next one.";
+        : "This round is locked. Take a side in the next one.";
 
   let note = null;
   if (!r) note = next ? `The ${past.length ? "next" : "first"} round starts in ${clock(next.lock_ts - t)}.` : idle || "No round is running right now.";
-  else if (!stamped && calledOff(r, t)) note = "No price arrived in time, so this round is called off. Every pick in it is refunded.";
+  else if (!stamped && calledOff(r, t)) note = "No price arrived in time, so this round is called off. Every position in it is refunded.";
   else if (!stamped && finishing) note = "Time. Reading the final price.";
   else if (!stamped && r.price_open == null) note = "The round has started. Reading the starting price.";
 
   return (
-    <section className={`stage stage--${side}${tense ? " stage--tense" : ""}`} aria-label={`${asset} round being played`}>
+    <section className={`stage stage--${side}${tense ? " stage--tense" : ""}`} aria-label={`${asset} round running`}>
       <header className="stage__head">
         {status && (
           <span className={`live${mine.length ? " live--yours" : ""}`}>
@@ -162,6 +162,15 @@ export default function Stage({ asset, assets, onAsset, rounds, idle }) {
           </div>
         ) : (
           <span className="stage__asset">{asset}</span>
+        )}
+        {tiers.length > 1 && (
+          <div className="pick pick--tier" role="tablist" aria-label="Round length">
+            {tiers.map((s) => (
+              <button key={s} role="tab" aria-selected={s === secs} className={s === secs ? "is-on" : ""} onClick={() => onSecs(s)}>
+                {tierName(s)}
+              </button>
+            ))}
+          </div>
         )}
         <span className="stage__price">{shown != null ? <Digits text={`$${usd(shown, asset)}`} /> : "…"}</span>
         {g && (
@@ -203,7 +212,7 @@ export default function Stage({ asset, assets, onAsset, rounds, idle }) {
       </div>
 
       <footer className="stage__foot">
-        {r ? <Chips round={r} mine={mine} /> : <p className="chips__note">The picks of each round show up here, face down.</p>}
+        {r ? <Chips round={r} mine={mine} /> : <p className="chips__note">The positions of each round show up here, sealed.</p>}
       </footer>
     </section>
   );

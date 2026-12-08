@@ -802,9 +802,122 @@ a {
 .call--busy {
   animation: busy 0.55s ease-in-out infinite alternate;
 }
+/* The order ticket: how many positions a tap opens, and what being right pays back. */
+.ticket {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.pick--size {
+  flex: none;
+}
+.pick--size button {
+  padding: 5px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pick--size button:disabled {
+  opacity: 0.5;
+}
+.ticket__pays {
+  margin: 0;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+/* The sealed book: one line a position, and no side on any line but your own. */
+.book {
+  margin: 10px 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.book__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 6px;
+  color: var(--ink-2);
+}
+.book__head strong {
+  font-weight: 800;
+  color: var(--ink);
+}
+.book ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 2px solid var(--line);
+}
+.book li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.8fr) auto minmax(64px, auto);
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 2px solid var(--line);
+  color: var(--ink-2);
+  animation: book-in 0.35s ease-out both;
+}
+.book li.is-mine {
+  color: var(--ink);
+}
+.book__seal {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  text-decoration: none;
+}
+a.book__seal:hover {
+  text-decoration: underline;
+}
+.book__seal svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--coin-edge);
+}
+.book__size {
+  font-variant-numeric: tabular-nums;
+}
+.book__side {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  font-weight: 800;
+}
+.book__side svg {
+  width: 12px;
+  height: 12px;
+}
+.book__side--yes {
+  color: var(--good);
+}
+.book__side--no {
+  color: var(--bad);
+}
+.book__more {
+  margin: 6px 0 0;
+  color: var(--ink-2);
+}
+@keyframes book-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.pick--tier button {
+  padding: 5px 11px;
+}
 .slip__note {
-  min-height: 44px;
-  margin: 12px 0 0;
+  min-height: 22px;
+  margin: 10px 0 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--ink-2);
@@ -819,9 +932,8 @@ a {
   color: var(--bad);
 }
 .slip__invite {
-  align-self: flex-start;
-  margin: 6px 0 14px;
-  padding: 9px 16px;
+  flex: none;
+  padding: 7px 14px;
   border: 2px solid var(--ink);
   border-radius: 999px;
   background: var(--paper);

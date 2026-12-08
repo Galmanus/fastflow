@@ -37,7 +37,7 @@ function remember(address, b) {
   } catch {}
 }
 
-/** The wallet's play dollars: { exists, balance, allowance, ready }, or null while not known. */
+/** The wallet's test dollars: { exists, balance, allowance, ready }, or null while not known. */
 export function useBalance(wallet) {
   const address = wallet?.address;
   const [b, setB] = useState(() => recall(address));
@@ -85,7 +85,7 @@ let warming = null;
 export const warmingUp = () => warming;
 
 /**
- * For a visitor with no wallet yet: the play wallet and its free play dollars, before any
+ * For a visitor with no wallet yet: the browser wallet and its free test dollars, before any
  * tap. Quiet: when it fails, the first tap does the same work and says what went wrong.
  */
 export function warmUp() {
@@ -99,7 +99,7 @@ export function warmUp() {
     .finally(() => (warming = null));
 }
 
-/** A top-up that needs no signature from the wallet, done quietly when play dollars run low. */
+/** A top-up that needs no signature from the wallet, done quietly when test dollars run low. */
 export async function topUp(owner) {
   try {
     const s = await node.playStart(owner);
@@ -148,7 +148,7 @@ export async function placeCall(market, side, owner) {
   } catch (e) {
     // The node answered the request with a refusal: nothing was sent, forget it. Anything
     // else (no answer, a job that broke off) may still have reached the chain, so ask for a
-    // while before giving the pick up: its salt lives only here.
+    // while before giving the position up: its salt lives only here.
     const refused = e.code || (e.status && !e.sent);
     const fate = refused ? "no" : await untilLanded(() => node.ticket(market.market, c));
     if (fate === "no") {
@@ -166,7 +166,7 @@ export async function placeCall(market, side, owner) {
 }
 
 /**
- * Picks left as "sending" (the tab closed mid-tap, the connection dropped): find out what
+ * Positions left as "sending" (the tab closed mid-tap, the connection dropped): find out what
  * became of each. On chain: it is the player's, and its payout is armed. Not on chain once
  * its round has started: it never will be, forget it.
  */
@@ -186,7 +186,7 @@ export async function settleSending() {
   }
 }
 
-// A pick that is not armed is only paid if the player comes back for it, so a failure
+// A position that is not armed is only paid if the player comes back for it, so a failure
 // (the ticket not yet visible to the node, the drand network not answering) is tried again.
 async function arm(ticket, key, market, owner) {
   for (const wait of [0, 3000, 8000, 20000]) {

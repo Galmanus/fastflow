@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { node, boot, probe, practiceReason } from "./node.js";
 import { useNow, now } from "./clock.js";
 import { isActive, somebody } from "./active.js";
-import { view, ASSETS, assetOf, isRound } from "./market.js";
+import { view, ASSETS, assetOf, isRound, span } from "./market.js";
 import { useWallet } from "./wallet.js";
 import { useBalance, settleSending, warmUp } from "./play.js";
 import { useTickets } from "./tickets.js";
@@ -17,32 +17,33 @@ import Sections from "./ui/Sections.jsx";
 
 const PRACTICE = {
   forced: "Practice mode. These rounds run on a simulated price and nothing here touches Solana.",
-  offline: "Practice mode. The game server is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
+  offline: "Practice mode. The Sealed node is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
   engine: "Practice mode. The on-chain rounds are being switched on. Until then these rounds run on a simulated price.",
 };
 
 // The whole game, in the order it happens.
-const STEPS = ["Pick Up or Down", "Watch the round", "Right? You split the pot"];
+const STEPS = ["Take Up or Down", "The round runs", "Right? You split the pool"];
 
 // ?embed=1: the round alone, for a frame inside somebody else's page.
 const EMBED = new URLSearchParams(location.search).get("embed") === "1";
 if (EMBED) document.documentElement.classList.add("embed");
 
-const span = (secs) => (secs % 60 === 0 ? (secs === 60 ? "one minute" : `${secs / 60} minutes`) : `${secs} seconds`);
-
 export default function App() {
   const [mode, setMode] = useState("loading");
   const [markets, setMarkets] = useState(null);
   const [asset, setAsset] = useState("SOL");
+  const [secs, setSecs] = useState(null); // the round length chosen, null for the engine's own
+  const [engine, setEngine] = useState(null); // what the engine runs: { tiers, assets, default_secs }
   const wallet = useWallet();
   const balance = useBalance(wallet);
   const tickets = useTickets();
   const t = useNow(1000);
+  const want = useRef({ asset: null, secs: null });
 
   useEffect(() => {
     boot().then((m) => {
       setMode(m);
-      // Wallet and picks are read again now that the page knows which mode it is in.
+      // Wallet and positions are read again now that the page knows which mode it is in.
       dispatchEvent(new Event("sealed-wallet"));
       dispatchEvent(new Event("sealed-tickets"));
     });
@@ -54,14 +55,20 @@ export default function App() {
     const poll = () => {
       if (document.hidden) return;
       node
-        .markets()
+        .markets(want.current.asset, want.current.secs)
         // Stamped with when they were read, so nothing is concluded from an old answer.
         .then((m) => alive && setMarkets(Array.isArray(m) ? m.map((x) => ({ ...x, seen: now() })) : m))
         .catch(() => {});
     };
     poll();
     const iv = setInterval(poll, 3000);
-    const hv = setInterval(() => node.health().catch(() => {}), 60000);
+    const health = () =>
+      node
+        .health()
+        .then((h) => alive && setEngine(h.rounds || null))
+        .catch(() => {});
+    health();
+    const hv = setInterval(health, 60000);
     document.addEventListener("visibilitychange", poll);
     addEventListener("sealed-here", poll); // the first touch asks for a round at once
     return () => {
@@ -73,8 +80,8 @@ export default function App() {
     };
   }, [mode]);
 
-  // A new visitor's play wallet and play dollars are made ready at the first touch, so the
-  // first pick takes a second or two instead of waiting on the setup.
+  // A new visitor's browser wallet and test dollars are made ready at the first touch, so the
+  // first position takes a second or two instead of waiting on the setup.
   useEffect(() => {
     if (mode !== "live") return;
     if (somebody()) return void warmUp();
@@ -82,7 +89,7 @@ export default function App() {
     return () => removeEventListener("sealed-here", warmUp);
   }, [mode]);
 
-  // Picks a closed tab or a dropped connection left half-sent: find out what became of them.
+  // Positions a closed tab or a dropped connection left half-sent: find out what became of them.
   useEffect(() => {
     if (mode !== "live") return;
     const settle = () => settleSending().catch(() => {});
@@ -99,23 +106,33 @@ export default function App() {
     return () => clearInterval(iv);
   }, [mode]);
 
-  const assets = Object.keys(ASSETS).filter((a) => (markets || []).some((m) => isRound(m) && assetOf(m) === a));
+  // The markets on offer: what the engine says it runs, else what its rounds show.
+  const listed = (markets || []).filter(isRound);
+  const assets = Object.keys(ASSETS).filter((x) => (engine?.assets ? engine.assets.includes(x) : listed.some((m) => assetOf(m) === x)));
   const a = assets.includes(asset) ? asset : assets[0] || "SOL";
-  const rounds = useMemo(() => view(markets, a, t), [markets, a, t]);
+  const tiers = (engine?.tiers?.length ? engine.tiers : [...new Set(listed.map((m) => Number(m.round_secs)))]).slice().sort((x, y) => x - y);
+  const len = tiers.includes(secs) ? secs : tiers.includes(engine?.default_secs) ? engine.default_secs : tiers[0] || null;
+  // The market asked of the engine is the one on screen. An engine without tiers ignores it.
+  want.current = { asset: engine?.tiers?.length ? a : null, secs: engine?.tiers?.length ? len : null };
+  const choose = (pick) => {
+    pick();
+    setTimeout(() => dispatchEvent(new Event("sealed-here")), 0); // ask for the new market at once
+  };
+  const rounds = useMemo(() => view(markets, a, t, len), [markets, a, t, len]);
   const { playing, next, finishing, past } = rounds;
-  const length = span((playing || next || past[0])?.round_secs || 300);
+  const length = span(len || (playing || next || past[0])?.round_secs || 300);
   // Rounds open on demand. With none coming up, say whether one is on its way or the page went quiet.
   const idle =
     mode !== "live" || next
       ? null
       : isActive()
         ? "Setting up the next round. This takes a few seconds."
-        : "Rounds pause when nobody is playing. Tap anywhere to start one.";
+        : "Markets pause when nobody is here. Tap anywhere to open one.";
 
   // Where the player is in the game: picking, watching, or being paid.
   const mine = (m) => !!m && tickets.some((x) => x.market === m.market && x.state !== "sending");
   const tense = mine(playing);
-  // Step three lasts until the pot of the player's last round has been split, and a little longer.
+  // Step three lasts until the pool of the player's last round has been split, and a little longer.
   const settling = mine(past[0]) && t < (past[0].reveal_end_ts || past[0].end_ts) + 30;
   const step = mine(finishing) || settling ? 3 : tense || mine(next) ? 2 : 1;
 
@@ -128,7 +145,7 @@ export default function App() {
             Sealed
           </a>
           {!EMBED && (
-            <ol className="how" aria-label="How to play">
+            <ol className="how" aria-label="How it works">
               {STEPS.map((s, i) => (
                 <li key={s} className={i + 1 === step ? "is-on" : i + 1 < step ? "is-done" : ""} aria-current={i + 1 === step ? "step" : undefined}>
                   <b>{i + 1}</b>
@@ -149,7 +166,7 @@ export default function App() {
                 <>
                   The on-chain rounds are on.{" "}
                   <button className="link" onClick={() => location.reload()}>
-                    Play them on Solana's test network
+                    Trade them on Solana's test network
                   </button>
                 </>
               ) : (
@@ -158,11 +175,20 @@ export default function App() {
             </p>
           )}
           <div className="board">
-            <Stage asset={a} assets={assets} onAsset={setAsset} rounds={rounds} idle={idle} />
+            <Stage
+              asset={a}
+              assets={assets}
+              onAsset={(x) => choose(() => setAsset(x))}
+              tiers={tiers}
+              secs={len}
+              onSecs={(x) => choose(() => setSecs(x))}
+              rounds={rounds}
+              idle={idle}
+            />
             <Dial
               until={next ? next.lock_ts : playing ? playing.end_ts : null}
               total={(next || playing)?.round_secs}
-              label={next ? "left to pick" : playing ? "to the finish" : "no round"}
+              label={next ? "until it locks" : playing ? "to the finish" : "no round"}
               tense={tense}
             />
             <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} idle={idle} />
@@ -175,7 +201,7 @@ export default function App() {
             <YourCalls markets={markets} />
             {EMBED ? (
               <p className="embed__by">
-                A sealed market: every pick stays hidden until the round ends, and winners are paid on their own.{" "}
+                A sealed market: every position stays hidden until the round ends, and winners are paid on their own.{" "}
                 <a className="link" href={location.origin} target="_blank" rel="noreferrer">
                   How Sealed works
                 </a>
@@ -191,7 +217,7 @@ export default function App() {
         <footer className="foot">
           <div className="wrap">
             <p>
-              Sealed runs on Solana's test network with play money. Prices come from CoinGecko. Results and payouts are signed with
+              Sealed runs on Solana's test network with test money. Prices come from CoinGecko. Results and payouts are signed with
               FN-DSA-512 (Falcon) and checked by the Solana program. <a href="/build.html">Put a sealed market in your app</a>
             </p>
           </div>
