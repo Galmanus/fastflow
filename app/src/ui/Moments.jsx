@@ -44,30 +44,6 @@ function Count({ to }) {
   return money(v);
 }
 
-// Coins leave the payout card and land in the balance, top right.
-function rain(n = 10) {
-  const to = document.querySelector(".purse");
-  if (!to || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  const b = to.getBoundingClientRect();
-  for (let i = 0; i < n; i++) {
-    const el = document.createElement("i");
-    el.className = "coinfly";
-    const sx = innerWidth / 2 + (Math.random() - 0.5) * 240;
-    const sy = innerHeight - 100 + (Math.random() - 0.5) * 40;
-    el.style.left = `${sx - 12}px`;
-    el.style.top = `${sy - 12}px`;
-    document.body.appendChild(el);
-    el.animate(
-      [
-        { transform: "translate(0, 0) scale(0.3)", opacity: 0 },
-        { transform: `translate(${(Math.random() - 0.5) * 90}px, ${-70 - Math.random() * 70}px) scale(1.2)`, opacity: 1, offset: 0.28 },
-        { transform: `translate(${b.left + 21 - sx}px, ${b.top + b.height / 2 - sy}px) scale(0.75)`, opacity: 1 },
-      ],
-      { duration: 900 + Math.random() * 260, delay: i * 60, easing: "cubic-bezier(.5, 0, .3, 1)", fill: "backwards" },
-    ).onfinish = () => el.remove();
-  }
-}
-
 // The two moments a player came for: the result of their call, and the money arriving.
 // Tell somebody. The phone's own share sheet where there is one, the clipboard elsewhere.
 function Share({ x }) {

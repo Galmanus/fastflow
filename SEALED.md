@@ -1,8 +1,8 @@
 # Fast Flow
 
-**A prediction exchange where nobody can read your side before the round ends.** Up-or-down markets on SOL, BTC and ETH that last
-10 seconds, 1 minute, 5 minutes or 1 hour. Every position is sealed on Solana until its round is over, and winners are paid on
-their own.
+**An instant prediction exchange: markets that settle in seconds, and every order sealed until they do.** Buy (long) or sell
+(short) the next 10 seconds, 1 minute, 5 minutes or 1 hour of SOL, BTC or ETH. Every position is sealed on Solana until its round
+settles, so nobody can copy it or trade against it, and the correct side is paid on its own.
 
 Built for the Solana Foundation Perps and Prediction Markets hackathon, on top of the Vineland privacy layer.
 
@@ -30,18 +30,22 @@ want to offer a pool their own users can trust.
 1. **The book locks before the round starts.** There is no last second, so speed is worth nothing.
 2. **Every position is sealed.** Solana records a 32-byte commitment and the payment, never the side. The side is locked in time
    with the drand network until the round ends. The operator cannot read it early either.
-3. **Winners split the pool and are paid on their own.** The trader leaves a time-locked note. After the round a collector opens it,
-   reveals the winning position and claims straight to the trader's wallet. There is no claim button, and a losing position is never
+3. **The pool settles to the correct side, paid on its own.** The trader leaves a time-locked note. After the round a collector opens it,
+   reveals the paid position and claims straight to the trader's wallet. There is no claim button, and an expired position is never
    opened.
 
 The page is a small trading screen built around that:
 
 - **A market selector**: SOL, BTC or ETH, by 10 s, 1 min, 5 min or 1 h. A market is opened on Solana when someone asks for it and
   stops being opened when nobody is watching.
-- **An order ticket**: one tap opens one, two or five positions, and says what being right pays back as the book stands. The pool is
-  split evenly between the winners and nobody can count them in advance, so the ticket shows the honest range, not a price.
+- **An order ticket**: Buy or Sell opens one, two or five positions in one tap, and the ticket says what the correct side gets back as the book stands. The pool is
+  split evenly between the positions on the correct side and nobody can count them in advance, so the ticket shows the honest range, not a price.
 - **A sealed book**: every position of the next round as Solana holds it, a seal and what it cost, each one a link to its
   transaction. A side shows only on your own lines, read from your own device.
+- **A drawn guide**: how a market works in four pictures, and what the correct side is paid in three worked cases (4 positions and
+  2 correct pay 2.00x; 10 and 2 pay 5.00x; 10 and 8 pay 1.25x), computed from the position's cost.
+- **An invite that goes anywhere**: a QR code, WhatsApp, Telegram, X, email, SMS, the phone's own share sheet or the plain link. The
+  link names its market (`?m=BTC-10`) and opens it on any phone, with no wallet and no sign-up.
 
 One tap is enough to start: the page makes a wallet in the browser and the relayer pays the fees, so a newcomer needs no SOL, no
 extension and no sign-up.
@@ -54,15 +58,15 @@ took opposite sides.
 
 | Step | What happened | Transaction |
 |---|---|---|
-| House seeds | One position on each side, sealed | [`5jQsXV8h…`](https://explorer.solana.com/tx/5jQsXV8hHMm4n3M5YmEtE5j7MbqLEVnr6Q1qbpmvvWA8r7qMs4YWoBMdxKQHaAFvehkwqjFCL7yXtHC85ZNwkL69?cluster=devnet) |
-| A trader takes Up | One transaction, side not on chain | [`5VbdgepD…`](https://explorer.solana.com/tx/5VbdgepdB8QU59nf7ixBKcPdqPDT4ufVGR4Hr5xZkfWGC1CsCSATAPuzXiSGJEogUTZ6dP3ZuiaXLiAtx6cK6q4C?cluster=devnet) |
-| A trader takes Down | One transaction, side not on chain | [`NkdfoPS4…`](https://explorer.solana.com/tx/NkdfoPS4gZ2Te5PG1u2DvEy2JAfE3PiR7pFgTK6i3E2Me1UEvNTbiEsvCatgAMb3EuML8vaoU1Y4iBj4GkDVUEC?cluster=devnet) |
+| Maker seeds | One position on each side, sealed | [`5jQsXV8h…`](https://explorer.solana.com/tx/5jQsXV8hHMm4n3M5YmEtE5j7MbqLEVnr6Q1qbpmvvWA8r7qMs4YWoBMdxKQHaAFvehkwqjFCL7yXtHC85ZNwkL69?cluster=devnet) |
+| A trader buys (long) | One transaction, side not on chain | [`5VbdgepD…`](https://explorer.solana.com/tx/5VbdgepdB8QU59nf7ixBKcPdqPDT4ufVGR4Hr5xZkfWGC1CsCSATAPuzXiSGJEogUTZ6dP3ZuiaXLiAtx6cK6q4C?cluster=devnet) |
+| A trader sells (short) | One transaction, side not on chain | [`NkdfoPS4…`](https://explorer.solana.com/tx/NkdfoPS4gZ2Te5PG1u2DvEy2JAfE3PiR7pFgTK6i3E2Me1UEvNTbiEsvCatgAMb3EuML8vaoU1Y4iBj4GkDVUEC?cluster=devnet) |
 | Start | $47,500.01: the close of the one-second candle that opened at the lock second, read 2 s after it | read by the oracle |
-| Result | Finish $47,518.53, read 1 s after the end. Up, signed with Falcon and checked by the program | [`4AoQfwSC…`](https://explorer.solana.com/tx/4AoQfwSCPE18fCDRcMAM7kQy3x4Cq3rUnCfF5vVYKkPYXqoE2eYFcLwLPJ7BgSATQSmkLTTiuCrXwQCR3gm8ftvs?cluster=devnet) |
-| Reveal | The collector opens the winner's note 10 s after the end | [`4PF8rYwY…`](https://explorer.solana.com/tx/4PF8rYwYCwsNDhiK7AXdskPXgi7zKhrquHP3cB3VW5fkUFgEL2tBrGaRKn591Czrhbkm6cdmxrw5V3mfEF4RcPmW?cluster=devnet) |
-| Payout | $1.96 to the winner's wallet, 2.00x the position, 55 s after the end, with nobody clicking anything | [`3ucYSojt…`](https://explorer.solana.com/tx/3ucYSojtFBd3QoM1J5gAve8jJ4CowS5Ft3AmkvuiDU5EwRW6KasrY39C7Qg5NRtmadBq9NfxjKarpe8DxjgPoyKY?cluster=devnet) |
+| Result | Finish $47,518.53, read 1 s after the end. Closed higher, signed with Falcon and checked by the program | [`4AoQfwSC…`](https://explorer.solana.com/tx/4AoQfwSCPE18fCDRcMAM7kQy3x4Cq3rUnCfF5vVYKkPYXqoE2eYFcLwLPJ7BgSATQSmkLTTiuCrXwQCR3gm8ftvs?cluster=devnet) |
+| Reveal | The collector opens the long's note 10 s after the end | [`4PF8rYwY…`](https://explorer.solana.com/tx/4PF8rYwYCwsNDhiK7AXdskPXgi7zKhrquHP3cB3VW5fkUFgEL2tBrGaRKn591Czrhbkm6cdmxrw5V3mfEF4RcPmW?cluster=devnet) |
+| Payout | $1.96 to the long's wallet, 2.00x the position, 55 s after the end, with nobody clicking anything | [`3ucYSojt…`](https://explorer.solana.com/tx/3ucYSojtFBd3QoM1J5gAve8jJ4CowS5Ft3AmkvuiDU5EwRW6KasrY39C7Qg5NRtmadBq9NfxjKarpe8DxjgPoyKY?cluster=devnet) |
 
-The Down position and the house's Down seed were never opened: on chain they are still two sealed commitments.
+The short position and the maker's short seed were never opened: on chain they are still two sealed commitments.
 
 ## What is new in this hackathon
 
@@ -71,9 +75,9 @@ Everything from commit `d9ce602` (7 Dec 2026) onwards.
 | Built during the hackathon | Where |
 |---|---|
 | The market program: sealed tickets, a sealed position in one transaction (`bet_direct`), results and payouts signed with Falcon and checked on chain, fixed-share claims, sweep, refunds | `programs/vineland-market` |
-| Rounds: an oracle that opens a market when it is asked for, seeds one house position per side, reads the start and finish prices and signs the result. Four round lengths on three assets, short rounds settled on one-second candles | `client/src/bin/vsm.rs`, `client/src/market.rs` |
+| Rounds: an oracle that opens a market when it is asked for, seeds one position of its own per side, reads the start and finish prices and signs the result. Four round lengths on three assets, short rounds settled on one-second candles | `client/src/bin/vsm.rs`, `client/src/market.rs` |
 | The engine's HTTP API | `client/src/bin/vsm-node.rs` |
-| The collector that pays winners from time-locked notes | `bot/autocollect.mjs` |
+| The collector that pays the correct side from time-locked notes | `bot/autocollect.mjs` |
 | The trader's Falcon key in the browser | `falcon-wasm` |
 | The site: market selector, order ticket, sealed book, one-tap positions, practice mode, the embed and the builders' page | `app/` |
 | The copy-bot adversary and its recorded run | `bot/`, `docs/copycat-live-2026-12-07.json` |
@@ -90,7 +94,7 @@ wallet as well as the side.
   blocks this fast and fees this small.
 - **The program checks a Falcon signature itself.** A payout authorized with FN-DSA-512 costs 620,005 compute units, inside one
   transaction. The signature is 666 bytes and the public key 897.
-- **A market is cheap enough to open on demand.** One round costs the house 3,050,325 lamports in rent and fees (operator
+- **A market is cheap enough to open on demand.** One round costs the exchange 3,050,325 lamports in rent and fees (operator
   1,810,075, relayer 1,240,250, measured on devnet). Markets are opened only while someone is watching them.
 - **The whole STARK is checked on chain** when a position is paid through the privacy layer: 213 transactions, 12 minutes in our
   run. That is why short rounds use Falcon alone.
@@ -107,7 +111,7 @@ C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public
 2. A trader's browser draws a salt, computes `C` and sends only `C` and the paying wallet. The program escrows the stake under `C`.
 3. The browser encrypts the payout instructions (side, salt, a Falcon signature over the destination) to the drand round at `E` and
    leaves them with the node. Nobody can open them before `E`.
-4. At `L` the market stops taking positions. Up wins if the finish is above the start; level counts as Down.
+4. At `L` the market stops taking positions. Longs are paid if the finish is above the start; level settles as lower, and shorts are paid.
    - Rounds under five minutes settle on Binance one-second candles: the start is the close of the candle that opens at second
      `L`, the finish the close of the one that opens at second `E`. A level finish walks forward a second at a time, ten at most.
      A candle counts only if it is read within 30 seconds.
@@ -115,7 +119,7 @@ C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public
      within 90 seconds of its moment.
    - If the source gives no such price, nothing stands in for it and the round is called off and refunded.
 5. The oracle signs the outcome with its Falcon key. The program verifies that signature before it accepts the result.
-6. The collector opens the notes that are now readable, reveals the winning positions and claims each share to its owner. The
+6. The collector opens the notes that are now readable, reveals the positions on the correct side and claims each share to its owner. The
    program checks the trader's Falcon signature over the destination, so a copied signature cannot redirect a payout.
 7. After the reveal window the leftovers are swept. A market that is never resolved can be refunded by each trader.
 
@@ -127,14 +131,14 @@ C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public
 | How the pool is splitting | Public, live | Hidden until the round ends, from the operator too |
 | Trading at the last second | Possible | Not possible: the book locks before the start |
 | That you took a position | Public | Public: your wallet pays for it |
-| A position that lost | Public | Never opened |
+| A position that expired | Public | Never opened |
 
 The limits, plainly:
 
 - The time lock rests on the drand network: opening a side early would take most of that network acting together.
-- After a round ends, the node that pays the winners can read the side of every position that asked to be paid on its own, the
-  losing ones included.
-- Only winners open their positions, so a position that never opens was most likely a loser.
+- After a round ends, the node that pays the correct side can read the side of every position that asked to be paid on its own, the
+  expired ones included.
+- Only the correct side opens its positions, so a position that never opens was most likely on the other side.
 - A position cannot be sold before the round ends. It is a sealed parimutuel pool, not an order book: there is no price to sell at
   until the sides open.
 - There is one price source per round length and one oracle key. The node, the oracle and the collector run on one machine today.
