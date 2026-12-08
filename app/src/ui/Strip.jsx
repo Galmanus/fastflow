@@ -19,7 +19,7 @@ export default function Strip({ past, t }) {
             const won = mine.filter((x) => x.side === m.outcome).length;
             const pay =
               m.stage === "void"
-                ? "voided"
+                ? "called off"
                 : p
                   ? `paid ${times(p.x)}`
                   : t < m.reveal_end_ts

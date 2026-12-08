@@ -4,7 +4,7 @@ import { node } from "../node.js";
 import { useNow } from "../clock.js";
 import { useTickets, upsert, backup, keyOf } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
-import { hhmm, pubkeyHex, sideName, onChain, tx } from "../market.js";
+import { hhmm, pubkeyHex, sideName, onChain, tx, calledOff } from "../market.js";
 import { Arrow } from "./icons.jsx";
 
 // What a pick means to its owner right now. The program's rules
@@ -13,8 +13,9 @@ import { Arrow } from "./icons.jsx";
 function status(t, m, now) {
   if (t.state === "sending") return ["Sealing.", null];
   if (t.state === "paid" || t.auto === "paid") return ["Won and paid.", null];
+  if (t.state === "refunded") return ["Called off. Your pick is back in your wallet.", null];
   if (!m) return [t.result === "won" ? "Won." : t.result === "lost" ? "Lost. It stays sealed for good." : "Sealed.", null];
-  if (m.stage === "void") return ["This round was voided.", null];
+  if (calledOff(m, now)) return ["Called off: no price arrived in time. Your pick is refunded on its own.", null];
   const lock = m.lock_ts ?? m.close_ts;
   const end = m.end_ts ?? m.close_ts;
   if (!m.outcome) return [now < lock ? "Sealed. Waiting for the start." : now < end ? "In play." : "Waiting for the final price.", null];

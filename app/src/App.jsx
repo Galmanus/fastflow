@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { node, boot, probe, practiceReason } from "./node.js";
-import { useNow } from "./clock.js";
+import { useNow, now } from "./clock.js";
 import { isActive } from "./active.js";
 import { view, ASSETS, assetOf, isRound } from "./market.js";
 import { useWallet } from "./wallet.js";
@@ -55,7 +55,8 @@ export default function App() {
       if (document.hidden) return;
       node
         .markets()
-        .then((m) => alive && setMarkets(m))
+        // Stamped with when they were read, so nothing is concluded from an old answer.
+        .then((m) => alive && setMarkets(Array.isArray(m) ? m.map((x) => ({ ...x, seen: now() })) : m))
         .catch(() => {});
     };
     poll();

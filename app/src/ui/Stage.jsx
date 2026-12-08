@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
-import { usd, clock, sideName } from "../market.js";
+import { usd, clock, sideName, calledOff } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { sfx } from "../sfx.js";
 import Arena from "./Arena.jsx";
@@ -66,7 +66,9 @@ export default function Stage({ asset, assets, onAsset, rounds, idle }) {
       setStamp({ market: done.market, until: now() + STAMP_SECS });
     }
   }, [past]);
-  const stamped = (stamp && t < stamp.until && past.find((m) => m.market === stamp.market)) || null;
+  // Between two rounds the result keeps the stage until the next one starts.
+  const between = !playing && !finishing && !!next;
+  const stamped = (stamp && (t < stamp.until || between) && past.find((m) => m.market === stamp.market)) || null;
 
   const r = stamped || finishing || playing;
   const latest = readings.length ? readings[readings.length - 1][1] : null;
@@ -136,7 +138,8 @@ export default function Stage({ asset, assets, onAsset, rounds, idle }) {
         : "This round is closed. Pick a side for the next one.";
 
   let note = null;
-  if (!r) note = next ? `The first round starts in ${clock(next.lock_ts - t)}.` : idle || "No round is running right now.";
+  if (!r) note = next ? `The ${past.length ? "next" : "first"} round starts in ${clock(next.lock_ts - t)}.` : idle || "No round is running right now.";
+  else if (!stamped && calledOff(r, t)) note = "No price arrived in time, so this round is called off. Every pick in it is refunded.";
   else if (!stamped && finishing) note = "Time. Reading the final price.";
   else if (!stamped && r.price_open == null) note = "The round has started. Reading the starting price.";
 

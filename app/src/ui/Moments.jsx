@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
 import { load, upsert, useTickets } from "../tickets.js";
-import { money, times, paid, sideName, onChain, tx, clock } from "../market.js";
+import { money, times, paid, sideName, onChain, tx, clock, calledOff } from "../market.js";
 import { confetti } from "../confetti.js";
 import { sfx, buzz } from "../sfx.js";
+import { share } from "../share.js";
+
+const hour = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
 // How many of the latest rounds the player won without a miss.
 function streak() {
@@ -68,22 +71,16 @@ function rain(n = 10) {
 // The two moments a player came for: the result of their call, and the money arriving.
 // Tell somebody. The phone's own share sheet where there is one, the clipboard elsewhere.
 function Share({ x }) {
-  const [done, setDone] = useState(false);
+  const [said, setSaid] = useState(null);
   const go = async () => {
-    const text = `I won ${x ? `${times(x)} my pick` : "a round"} on Sealed. Nobody could see my side until the round ended.`;
-    const url = location.origin;
-    try {
-      if (navigator.share) await navigator.share({ text, url });
-      else {
-        await navigator.clipboard.writeText(`${text} ${url}`);
-        setDone(true);
-        setTimeout(() => setDone(false), 2000);
-      }
-    } catch {}
+    const how = await share(`I won ${x ? `${times(x)} my pick` : "a round"} on Sealed. Nobody could see my side until the round ended.`, location.origin);
+    if (how === "shared") return;
+    setSaid(how === "copied" ? "Copied. Paste it anywhere" : `Send this link: ${location.host}`);
+    setTimeout(() => setSaid(null), how === "copied" ? 2000 : 8000);
   };
   return (
     <button className="moment__share" onClick={go}>
-      {done ? "Copied. Paste it anywhere" : "Share this win"}
+      {said || "Share this win"}
     </button>
   );
 }
@@ -118,6 +115,18 @@ export default function Moments({ markets }) {
     }
   }, [tickets, markets]);
 
+  // A round that got no price in time: said once, so the pick is not left hanging.
+  const beat = Math.floor(t / 5);
+  useEffect(() => {
+    for (const x of tickets) {
+      if (x.state !== "sealed" || x.result || x.off) continue;
+      const m = by.current[x.market];
+      if (!calledOff(m, now())) continue;
+      upsert({ commitment: x.commitment, off: true });
+      push({ id: m.market, kind: "off", market: m.market, at: m.resolve_deadline_ts, until: now() + 40 });
+    }
+  }, [tickets, markets, beat]);
+
   // The payout: the node opens winning picks after the finish and pays them.
   useEffect(() => {
     let alive = true;
@@ -135,7 +144,12 @@ export default function Moments({ markets }) {
             auto: s.state === "none" ? "failed" : s.state,
             ...(s.reveal_tx ? { reveal_tx: s.reveal_tx } : {}),
             ...(s.claim_tx ? { claim_tx: s.claim_tx, state: "paid" } : {}),
+            ...(s.state === "refunded" ? { state: "refunded", refund_tx: s.refund_tx || null } : {}),
           });
+          if (s.state === "refunded") {
+            push({ id: x.market, kind: "refunded", market: x.market, refund_tx: s.refund_tx, until: now() + 20 });
+            setTimeout(() => dispatchEvent(new Event("sealed-balance")), 900);
+          }
           if (s.state === "paid") {
             const p = paid(by.current[x.market], now());
             push({ id: x.market, kind: "paid", market: x.market, share: p?.share, x: p?.x, claim_tx: s.claim_tx, until: now() + 14 });
@@ -190,6 +204,23 @@ export default function Moments({ markets }) {
                 )}
               </p>
               <Share x={c.x} />
+            </div>
+          );
+        if (c.kind === "off" || c.kind === "refunded")
+          return (
+            <div key={c.id} className="moment moment--off">
+              {close}
+              <p>
+                <strong>{c.kind === "off" ? "Round called off." : "Your pick is back."}</strong>{" "}
+                {c.kind === "off"
+                  ? `No price arrived in time, so nobody won or lost. Your pick goes back to your wallet${c.at ? ` at ${hour(c.at)}` : ""}, on its own.`
+                  : "That round was called off, and your play dollars are in your wallet again."}{" "}
+                {c.kind === "refunded" && onChain(c.refund_tx) && (
+                  <a href={tx(c.refund_tx)} target="_blank" rel="noreferrer">
+                    See the refund on Solana
+                  </a>
+                )}
+              </p>
             </div>
           );
         if (c.kind === "won")

@@ -818,6 +818,20 @@ a {
 .slip__note--err {
   color: var(--bad);
 }
+.slip__invite {
+  align-self: flex-start;
+  margin: 6px 0 14px;
+  padding: 9px 16px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 800 14px var(--font);
+  cursor: pointer;
+}
+.slip__invite:active {
+  transform: translateY(1px);
+}
 .slip__stub {
   position: relative;
   display: flex;

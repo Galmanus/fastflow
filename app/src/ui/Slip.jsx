@@ -5,6 +5,7 @@ import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
 import { asksWallet, finishSetup, placeCall, topUp } from "../play.js";
 import { sfx, wake, buzz } from "../sfx.js";
+import { share } from "../share.js";
 import { Up, Down, Arrow } from "./icons.jsx";
 
 const WHY = {
@@ -12,6 +13,24 @@ const WHY = {
   funds: "You are out of play dollars. Tap again in a moment.",
   none: "No round is taking picks right now.",
 };
+/** One tap to bring someone into the round the player is waiting for: more picks, bigger pot. */
+function Invite({ asset }) {
+  const [said, setSaid] = useState(null);
+  // Inside another site's page, the link goes to that page.
+  const url = (document.documentElement.classList.contains("embed") && document.referrer) || location.origin;
+  const go = async () => {
+    const how = await share(`Up or down? I sealed my pick on the next ${asset} round. Nobody can see a side until the round ends. Pick yours before it starts.`, url);
+    if (how === "shared") return;
+    setSaid(how === "copied" ? "Link copied. Send it before the round starts" : `Send this link: ${url.replace(/^https?:\/\//, "")}`);
+    setTimeout(() => setSaid(null), how === "copied" ? 2500 : 8000);
+  };
+  return (
+    <button className="slip__invite" onClick={go}>
+      {said || "Invite a friend to this round"}
+    </button>
+  );
+}
+
 const explain = (e) =>
   WHY[e.code] || (/reject|denied|cancel|closed/i.test(e.message || "") ? "You closed the wallet window. Nothing was placed." : e.message);
 
@@ -144,7 +163,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   const rest = !next
     ? idle || WHY.none
     : placed.length
-      ? "Your round starts when the clock hits zero. Then watch it play."
+      ? "Your round starts when the clock hits zero. Every pick that joins grows the pot."
       : fresh
         ? "Tap one to play. It is free and needs no wallet."
         : `A pick costs $${money(cost)} in play dollars. Winners split the pot.`;
@@ -210,6 +229,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
           </>
         )}
       </p>
+      {next && placed.length > 0 && !consent && !busy && <Invite asset={asset} />}
 
       <div className="slip__stub" ref={stub}>
         {mine.length ? (

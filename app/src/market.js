@@ -46,6 +46,17 @@ export const GUARD = 5;
 
 export const isRound = (m) => Number(m.round_secs) > 0;
 
+// The oracle settles a round only on a price dated within 90 s of the moment it is for,
+// and gives up on that moment 30 s later (client/src/bin/vsm.rs). Past that, with a margin
+// for the answer to reach the page, the round can no longer be settled: it is called off
+// and its picks are refunded once its deadline passes.
+const OFF_SECS = 150;
+export const calledOff = (m, t) =>
+  !!m &&
+  !m.outcome &&
+  t - (m.seen ?? t) < 20 && // only from an answer the node gave just now
+  (m.stage === "void" || (m.price_open == null && t > m.lock_ts + OFF_SECS) || t > m.end_ts + OFF_SECS);
+
 /**
  * The rounds of one asset at time `t` (node clock):
  *   next       takes calls now
