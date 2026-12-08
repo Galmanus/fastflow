@@ -73,7 +73,7 @@ function rain(n = 10) {
 function Share({ x }) {
   const [said, setSaid] = useState(null);
   const go = async () => {
-    const how = await share(`I won ${x ? `${times(x)} my position` : "a round"} on Sealed. Nobody could see my side until the round ended.`, location.origin);
+    const how = await share(`I won ${x ? `${times(x)} my position` : "a round"} on Fast Flow. Nobody could see my side until the round ended.`, location.origin);
     if (how === "shared") return;
     setSaid(how === "copied" ? "Copied. Paste it anywhere" : `Send this link: ${location.host}`);
     setTimeout(() => setSaid(null), how === "copied" ? 2000 : 8000);

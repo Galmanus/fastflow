@@ -44,7 +44,7 @@ async function call(method, path, body, ms = 20000) {
       });
     } catch {
       // No answer at all (offline, a timeout, the tunnel): whether it arrived is not known.
-      throw Object.assign(new Error("Could not reach Sealed."), { code: null, unanswered: true });
+      throw Object.assign(new Error("Could not reach Fast Flow."), { code: null, unanswered: true });
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

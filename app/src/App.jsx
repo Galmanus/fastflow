@@ -14,10 +14,11 @@ import Purse from "./ui/Purse.jsx";
 import Moments from "./ui/Moments.jsx";
 import YourCalls from "./ui/YourCalls.jsx";
 import Sections from "./ui/Sections.jsx";
+import { Mark } from "./ui/icons.jsx";
 
 const PRACTICE = {
   forced: "Practice mode. These rounds run on a simulated price and nothing here touches Solana.",
-  offline: "Practice mode. The Sealed node is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
+  offline: "Practice mode. The Fast Flow node is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
   engine: "Practice mode. The on-chain rounds are being switched on. Until then these rounds run on a simulated price.",
 };
 
@@ -170,8 +171,8 @@ export default function App() {
       <nav className="nav">
         <div className="wrap nav__in">
           <a className="nav__mark" href="#top">
-            <i className="coin" aria-hidden="true" />
-            Sealed
+            <Mark />
+            <span>Fast Flow</span>
           </a>
           {!EMBED && (
             <ol className="how" aria-label="How it works">
@@ -233,7 +234,7 @@ export default function App() {
               <p className="embed__by">
                 A sealed market: every position stays hidden until the round ends, and winners are paid on their own.{" "}
                 <a className="link" href={location.origin} target="_blank" rel="noreferrer">
-                  How Sealed works
+                  How Fast Flow works
                 </a>
               </p>
             ) : (
@@ -247,7 +248,7 @@ export default function App() {
         <footer className="foot">
           <div className="wrap">
             <p>
-              Sealed runs on Solana's test network with test money. Prices come from Binance one-second candles for rounds under five minutes and from
+              Fast Flow runs on Solana's test network with test money. Prices come from Binance one-second candles for rounds under five minutes and from
               CoinGecko for longer ones. Results and payouts are signed with
               FN-DSA-512 (Falcon) and checked by the Solana program. <a href="/build.html">Put a sealed market in your app</a>
             </p>

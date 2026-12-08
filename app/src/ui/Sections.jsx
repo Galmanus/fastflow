@@ -108,7 +108,7 @@ export default function Sections({ asset, length }) {
                 <span className="sr-only">What</span>
               </th>
               <th scope="col">An open market</th>
-              <th scope="col">Sealed</th>
+              <th scope="col">Fast Flow</th>
             </tr>
           </thead>
           <tbody>

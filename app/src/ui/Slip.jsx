@@ -38,9 +38,9 @@ function Invite({ asset }) {
 const explain = (e) =>
   WHY[e.code] ||
   (e.unknown
-    ? "Could not reach Sealed. If your position went through, it shows up here once you are back online."
+    ? "Could not reach Fast Flow. If your position went through, it shows up here once you are back online."
     : e.unanswered
-    ? "Could not reach Sealed, so nothing was placed. Check your connection and tap again."
+    ? "Could not reach Fast Flow, so nothing was placed. Check your connection and tap again."
     : e.status >= 500
       ? "Solana did not answer just now, so nothing was placed. Tap again in a moment."
       : /reject|denied|cancel|closed/i.test(e.message || "")
@@ -230,7 +230,7 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
                 gives you <strong>${money(grant.mint)}</strong> in free test dollars and
               </>
             )}{" "}
-            lets Sealed open positions from them for you
+            lets Fast Flow open positions from them for you
             {Number(grant.approve) > 0 && (
               <>
                 , up to <strong>${money(grant.approve)}</strong>

@@ -13,6 +13,17 @@ export const Down = (p) => (
 
 export const Arrow = ({ side, ...p }) => (side === "yes" ? <Up {...p} /> : <Down {...p} />);
 
+// The Fast Flow mark: the page's own Up and Down, turned to point forward.
+export const Mark = (p) => (
+  <svg className="ff" viewBox="0 0 48 48" aria-hidden="true" {...p}>
+    <rect x="2" y="6" width="44" height="40" rx="13" fill="#0c061e" />
+    <rect x="2" y="2" width="44" height="40" rx="13" fill="#1b1036" />
+    <path d="M25 13 38 22 25 31z" fill="#ff4d8d" stroke="#ff4d8d" strokeWidth="5" strokeLinejoin="round" />
+    <path d="M11 13 24 22 11 31z" fill="#1b1036" stroke="#1b1036" strokeWidth="10" strokeLinejoin="round" />
+    <path d="M11 13 24 22 11 31z" fill="#14f195" stroke="#14f195" strokeWidth="5" strokeLinejoin="round" />
+  </svg>
+);
+
 // A closed padlock: a position nobody can read yet.
 export const Seal = (p) => (
   <svg viewBox="0 0 24 24" aria-hidden="true" {...p}>

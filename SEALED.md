@@ -1,4 +1,4 @@
-# Sealed
+# Fast Flow
 
 **A prediction exchange where nobody can read your side before the round ends.** Up-or-down markets on SOL, BTC and ETH that last
 10 seconds, 1 minute, 5 minutes or 1 hour. Every position is sealed on Solana until its round is over, and winners are paid on
@@ -25,7 +25,7 @@ Pointed at a sealed market, the same bot found 0 signals of a side and did not t
 Who it is for: people who trade short markets and are tired of being the signal, and the communities, wallets and trading apps that
 want to offer a pool their own users can trust.
 
-## What Sealed does
+## What Fast Flow does
 
 1. **The book locks before the round starts.** There is no last second, so speed is worth nothing.
 2. **Every position is sealed.** Solana records a 32-byte commitment and the payment, never the side. The side is locked in time
@@ -121,7 +121,7 @@ C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public
 
 ## What a position reveals
 
-| | An open market | Sealed |
+| | An open market | Fast Flow |
 |---|---|---|
 | Which side you took | Public the moment you trade | Hidden until the round ends |
 | How the pool is splitting | Public, live | Hidden until the round ends, from the operator too |

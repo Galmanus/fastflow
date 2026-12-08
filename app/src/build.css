@@ -44,6 +44,18 @@ a {
   padding-inline: 24px;
   color: #fff;
 }
+.mark .ff {
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+.mark span {
+  display: inline-block;
+  transform: skewX(-9deg);
+  font-size: 28px;
+  letter-spacing: -0.035em;
+  white-space: nowrap;
+}
 .mark {
   display: inline-flex;
   align-items: center;

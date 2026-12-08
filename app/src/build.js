@@ -8,7 +8,7 @@ const q = new URLSearchParams(location.search);
 const src = `${location.origin}/?embed=1${q.get("practice") === "1" ? "&practice=1" : ""}`;
 
 $("frame").src = src;
-$("snippet").textContent = `<iframe src="${location.origin}/?embed=1"\n  width="390" height="720" style="border:0;border-radius:28px"\n  allow="clipboard-write; web-share" title="Sealed round"></iframe>`;
+$("snippet").textContent = `<iframe src="${location.origin}/?embed=1"\n  width="390" height="720" style="border:0;border-radius:28px"\n  allow="clipboard-write; web-share" title="Fast Flow round"></iframe>`;
 
 $("copy").addEventListener("click", async () => {
   try {

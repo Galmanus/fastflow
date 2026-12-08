@@ -102,6 +102,20 @@ a {
   letter-spacing: -0.02em;
   text-decoration: none;
 }
+/* The mark: Up and Down turned forward, on an ink tile with the hard edge the buttons have.
+   The name leans the way it moves. */
+.nav__mark .ff {
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+.nav__mark span {
+  display: inline-block;
+  transform: skewX(-9deg);
+  font-size: 28px;
+  letter-spacing: -0.035em;
+  white-space: nowrap;
+}
 .coin {
   position: relative;
   flex: none;
