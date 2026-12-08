@@ -1,0 +1,136 @@
+import { useEffect, useRef, useState } from "react";
+import { money, short, addr } from "../market.js";
+import { connectOwn, disconnectOwn, playWallet } from "../wallet.js";
+import { soundOn, setSound, wake } from "../sfx.js";
+import { Sound } from "./icons.jsx";
+
+// A number that counts to its new value instead of jumping.
+function useCount(target) {
+  const [v, setV] = useState(target);
+  const from = useRef(target);
+  useEffect(() => {
+    if (target == null || from.current == null || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      from.current = target;
+      return setV(target);
+    }
+    const a = from.current;
+    const t0 = performance.now();
+    let raf;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / 900);
+      const e = 1 - (1 - k) ** 3;
+      setV(a + (target - a) * e);
+      if (k < 1) raf = requestAnimationFrame(step);
+      else from.current = target;
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      from.current = target;
+    };
+  }, [target]);
+  return v;
+}
+
+// The player's play dollars, top right: the number that moves when they win.
+export default function Purse({ wallet, balance, live }) {
+  const [open, setOpen] = useState(false);
+  const [sound, setS] = useState(soundOn);
+  const [gain, setGain] = useState(null);
+  const units = balance?.exists ? balance.balance : wallet ? 0 : null;
+  const shown = useCount(units);
+  const prev = useRef(units);
+  const root = useRef(null);
+
+  useEffect(() => {
+    const was = prev.current;
+    prev.current = units;
+    if (was == null || units == null || units === was) return;
+    setGain(units - was);
+    const id = setTimeout(() => setGain(null), 2400);
+    return () => clearTimeout(id);
+  }, [units]);
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (e) => !root.current?.contains(e.target) && setOpen(false);
+    addEventListener("pointerdown", away);
+    return () => removeEventListener("pointerdown", away);
+  }, [open]);
+
+  return (
+    <div className="nav__right" ref={root}>
+      <button
+        className="sound"
+        aria-pressed={sound}
+        aria-label={sound ? "Turn sound off" : "Turn sound on"}
+        onClick={() => {
+          setSound(!sound);
+          setS(!sound);
+          wake();
+        }}
+      >
+        <Sound on={sound} />
+      </button>
+      {wallet ? (
+        <button className={`purse${gain > 0 ? " purse--gain" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+          <i className="coin" aria-hidden="true" />
+          <span className="purse__amount">${money(shown ?? 0)}</span>
+          <span className="purse__who">{wallet.kind === "play" ? "Play wallet" : short(wallet.address)}</span>
+          {gain ? (
+            <span className={`purse__gain${gain < 0 ? " purse__gain--out" : ""}`} key={gain}>
+              {gain > 0 ? "+" : "\u2212"}${money(Math.abs(gain))}
+            </span>
+          ) : null}
+        </button>
+      ) : (
+        <button className="connect" onClick={() => connectOwn().catch(() => {})}>
+          Connect Solflare
+        </button>
+      )}
+      {open && wallet && (
+        <div className="purse__menu">
+          <p>
+            {wallet.kind === "play"
+              ? "Your play wallet lives in this browser. It holds play dollars on Solana's test network, nothing of value."
+              : `${wallet.name} is connected. Calls are placed from its play dollars on Solana's test network.`}
+          </p>
+          {live && balance?.exists && (
+            <a href={addr(balance.token_account)} target="_blank" rel="noreferrer">
+              See the balance on Solana
+            </a>
+          )}
+          {wallet.kind === "play" ? (
+            <button
+              onClick={() => {
+                setOpen(false);
+                connectOwn().catch(() => {});
+              }}
+            >
+              Play from Solflare instead
+            </button>
+          ) : (
+            <>
+              <button
+                onClick={() => {
+                  setOpen(false);
+                  playWallet().catch(() => {});
+                }}
+              >
+                Use the play wallet instead
+              </button>
+              <button
+                onClick={() => {
+                  setOpen(false);
+                  disconnectOwn();
+                }}
+              >
+                Disconnect
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

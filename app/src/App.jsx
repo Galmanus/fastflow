@@ -1,130 +1,156 @@
-import { useCallback, useEffect, useState } from "react";
-import { node, nodeUrl, MOCK } from "./node.js";
-import { load } from "./tickets.js";
-import Hero from "./ui/Hero.jsx";
-import BetSheet from "./ui/BetSheet.jsx";
-import YourBets from "./ui/YourBets.jsx";
-import PastHours from "./ui/PastHours.jsx";
-import { CopyBot, PostQuantum } from "./ui/Evidence.jsx";
-import HowItWorks from "./ui/HowItWorks.jsx";
-import SealedWall from "./ui/SealedWall.jsx";
-import Hidden from "./ui/Hidden.jsx";
-import WinToast from "./ui/WinToast.jsx";
-import { connect, disconnect, useWallet } from "./wallet.js";
-import { short, assetOf, ASSETS } from "./market.js";
+import { useEffect, useMemo, useState } from "react";
+import { node, boot, probe, practiceReason } from "./node.js";
+import { useNow } from "./clock.js";
+import { view, ASSETS, assetOf, isRound } from "./market.js";
+import { useWallet } from "./wallet.js";
+import { useBalance } from "./play.js";
+import { useTickets } from "./tickets.js";
+import Stage from "./ui/Stage.jsx";
+import Slip from "./ui/Slip.jsx";
+import Dial from "./ui/Dial.jsx";
+import Strip from "./ui/Strip.jsx";
+import Purse from "./ui/Purse.jsx";
+import Moments from "./ui/Moments.jsx";
+import YourCalls from "./ui/YourCalls.jsx";
+import Sections from "./ui/Sections.jsx";
 
-// The market the recorded bet was sealed into (devnet, 7 Dec 2026), for the replay.
-const RECORDED = { market: "11111111111111111111111111111111", question: "The whale's bet in the copy-bot run" };
+const PRACTICE = {
+  forced: "Practice mode. These rounds run on a simulated price and nothing here touches Solana.",
+  offline: "Practice mode. The game server is not answering, so these rounds run on a simulated price. Nothing here touches Solana.",
+  engine: "Practice mode. The on-chain rounds are being switched on. Until then these rounds run on a simulated price.",
+};
+
+// The whole game, in the order it happens.
+const STEPS = ["Pick Up or Down", "Watch the round", "Right? You split the pot"];
+
+const span = (secs) => (secs % 60 === 0 ? (secs === 60 ? "one minute" : `${secs / 60} minutes`) : `${secs} seconds`);
 
 export default function App() {
+  const [mode, setMode] = useState("loading");
   const [markets, setMarkets] = useState(null);
-  const [status, setStatus] = useState("loading");
-  const [betting, setBetting] = useState(null);
-  const [tick, setTick] = useState(0);
-  const wallet = useWallet();
   const [asset, setAsset] = useState("SOL");
+  const wallet = useWallet();
+  const balance = useBalance(wallet);
+  const tickets = useTickets();
+  const t = useNow(1000);
 
-  const poll = useCallback(async () => {
-    try {
-      if (!MOCK && !(await nodeUrl())) throw new Error("no node");
-      setMarkets(await node.markets());
-      setStatus("live");
-    } catch {
-      setStatus("offline");
-    }
+  useEffect(() => {
+    boot().then((m) => {
+      setMode(m);
+      // Wallet and picks are read again now that the page knows which mode it is in.
+      dispatchEvent(new Event("sealed-wallet"));
+      dispatchEvent(new Event("sealed-tickets"));
+    });
   }, []);
 
   useEffect(() => {
+    if (mode === "loading") return;
+    let alive = true;
+    const poll = () => {
+      if (document.hidden) return;
+      node
+        .markets()
+        .then((m) => alive && setMarkets(m))
+        .catch(() => {});
+    };
     poll();
-    const t = setInterval(poll, 10000);
-    return () => clearInterval(t);
-  }, [poll]);
+    const iv = setInterval(poll, 3000);
+    const hv = setInterval(() => node.health().catch(() => {}), 60000);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      alive = false;
+      clearInterval(iv);
+      clearInterval(hv);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [mode]);
 
-  const now = Date.now() / 1000;
-  // The soonest-closing open market of each asset.
-  const open = (markets || []).filter((m) => m.phase === "open" && m.close_ts > now).sort((a, b) => a.close_ts - b.close_ts);
-  const byAsset = {};
-  for (const m of open) byAsset[assetOf(m)] ||= m;
-  const assets = Object.keys(ASSETS).filter((a) => byAsset[a]);
-  const current = byAsset[asset] || open[0] || null;
-  const mine = load().length > 0;
+  // In practice because the node ran no rounds: offer the real thing the moment it is on.
+  const [real, setReal] = useState(false);
+  useEffect(() => {
+    if (mode !== "practice") return;
+    const iv = setInterval(() => probe().then((on) => on && setReal(true)), 20000);
+    return () => clearInterval(iv);
+  }, [mode]);
+
+  const assets = Object.keys(ASSETS).filter((a) => (markets || []).some((m) => isRound(m) && assetOf(m) === a));
+  const a = assets.includes(asset) ? asset : assets[0] || "SOL";
+  const rounds = useMemo(() => view(markets, a, t), [markets, a, t]);
+  const { playing, next, finishing, past } = rounds;
+  const length = span((playing || next)?.round_secs || 300);
+
+  // Where the player is in the game: picking, watching, or being paid.
+  const mine = (m) => !!m && tickets.some((x) => x.market === m.market && x.state !== "sending");
+  const tense = mine(playing);
+  const step = mine(finishing) || (mine(past[0]) && t - past[0].end_ts < 30) ? 3 : tense || mine(next) ? 2 : 1;
 
   return (
     <>
       <nav className="nav">
-        <div className="nav__in">
+        <div className="wrap nav__in">
           <a className="nav__mark" href="#top">
+            <i className="coin" aria-hidden="true" />
             Sealed
           </a>
-          <div className="nav__links">
-            {mine && <a href="#your-bets">Your bets</a>}
-            <a href="#how">How it works</a>
-            <a href="#copy-bots">Why sealed</a>
-            <span className={`net net--${status}`}>{status === "live" ? "Live" : status === "offline" ? "Offline" : ""}</span>
-            {wallet ? (
-              <button className="wallet" onClick={disconnect} title="Disconnect">
-                {short(wallet.address)}
-              </button>
-            ) : (
-              <button className="wallet wallet--connect" onClick={() => connect().catch(() => {})}>
-                Connect Solflare
-              </button>
-            )}
-          </div>
+          <ol className="how" aria-label="How to play">
+            {STEPS.map((s, i) => (
+              <li key={s} className={i + 1 === step ? "is-on" : i + 1 < step ? "is-done" : ""} aria-current={i + 1 === step ? "step" : undefined}>
+                <b>{i + 1}</b>
+                {s}
+              </li>
+            ))}
+          </ol>
+          <Purse wallet={wallet} balance={balance} live={mode === "live"} />
         </div>
       </nav>
 
-      <WinToast />
       <main id="top">
-        <Hero
-          market={current}
-          status={status}
-          onSeal={(side, mode) => setBetting({ market: current, side, mode })}
-          onReplay={() => setBetting({ market: RECORDED, side: "yes", replay: true })}
-          assets={assets}
-          asset={current ? assetOf(current) : asset}
-          onAsset={setAsset}
-        />
-        <YourBets markets={markets} tick={tick} />
-        <SealedWall market={current} key={tick} />
-        <HowItWorks />
-        <CopyBot />
-        <Hidden />
-        <PostQuantum />
-        <PastHours markets={markets} />
+        <div className={`wrap${mode === "practice" ? " wrap--practice" : ""}`}>
+          {mode === "practice" && (
+            <p className="practice">
+              {real ? (
+                <>
+                  The on-chain rounds are on.{" "}
+                  <button className="link" onClick={() => location.reload()}>
+                    Play them on Solana's test network
+                  </button>
+                </>
+              ) : (
+                PRACTICE[practiceReason()]
+              )}
+            </p>
+          )}
+          <div className="board">
+            <Stage asset={a} assets={assets} onAsset={setAsset} rounds={rounds} />
+            <Dial
+              until={next ? next.lock_ts : playing ? playing.end_ts : null}
+              total={(next || playing)?.round_secs}
+              label={next ? "left to pick" : playing ? "to the finish" : "no round"}
+              tense={tense}
+            />
+            <Slip asset={a} next={next} length={length} wallet={wallet} balance={balance} />
+          </div>
+          <Strip past={past} t={t} />
+        </div>
+
+        <div className="sheet">
+          <div className="wrap">
+            <YourCalls markets={markets} />
+            <Sections asset={a} length={length} />
+          </div>
+        </div>
       </main>
 
       <footer className="foot">
         <div className="wrap">
           <p>
-            Sealed runs on Solana's test network with play money. Prices from CoinGecko. Sealed bets carry only a
-            commitment; payouts and results are signed with FN-DSA-512 (Falcon), pre-FIPS 206 implementation, and
-            verified by the Solana program. Untraceable bets go through the Vineland privacy layer with a STARK proof
-            verified on Solana.
-          </p>
-          <p>
-            New in this hackathon: the market program, Falcon signatures for bettors and the oracle, one-transaction
-            sealed bets, hourly markets and the copy-bot run.
+            Sealed runs on Solana's test network with play money. Prices come from CoinGecko. Results and payouts are signed with
+            FN-DSA-512 (Falcon) and checked by the Solana program.
           </p>
         </div>
       </footer>
 
-      {betting && (
-        <BetSheet
-          market={betting.market}
-          side={betting.side}
-          mode={betting.mode}
-          replay={betting.replay}
-          onClose={() => {
-            setBetting(null);
-            setTick((x) => x + 1);
-          }}
-          onSealed={() => {
-            setTick((x) => x + 1);
-            poll();
-          }}
-        />
-      )}
+      <Moments markets={markets} />
     </>
   );
 }

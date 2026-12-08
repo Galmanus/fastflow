@@ -1,44 +1,48 @@
-// Solflare first, Phantom as the fallback. The wallet is only where winnings
-// go: betting needs no wallet, and the bet itself is signed by the Falcon key
-// this page makes.
+// Two ways to hold play dollars, one interface.
+//
+//   The play wallet: an Ed25519 key this browser makes on the first tap (WebCrypto), so
+//   anyone can play in seconds with nothing installed. It holds devnet play money only.
+//
+//   Your own wallet: Solflare first, then Phantom, then any Wallet Standard wallet.
+//   Discovery follows the Wallet Standard events (the protocol of @wallet-standard/app
+//   1.1.0, lib/esm/wallets.js) without the dependency.
 import { useEffect, useState } from "react";
+import { b58encode } from "./chain.js";
+import { practice } from "./node.js";
 
-const KEY = "sealed-wallet";
+const KEY = "sealed-wallet"; // the wallet in use: { kind: "play" | "own", address, name }
+const PLAY = "sealed-play-wallet"; // the play wallet: { address, jwk }
+const CHAIN = "solana:devnet";
 
-export function provider() {
-  if (window.solflare?.isSolflare || window.solflare) return { name: "Solflare", p: window.solflare };
-  const ph = window.phantom?.solana || (window.solana?.isPhantom ? window.solana : null);
-  if (ph) return { name: "Phantom", p: ph };
-  return null;
-}
-
-export async function connect() {
-  const w = provider();
-  if (!w) {
-    window.open("https://solflare.com/download", "_blank", "noopener");
-    return null;
-  }
-  const r = await w.p.connect();
-  const address = (r?.publicKey || w.p.publicKey)?.toString();
-  if (!address) return null;
-  const v = { address, name: w.name };
-  localStorage.setItem(KEY, JSON.stringify(v));
-  dispatchEvent(new Event("sealed-wallet"));
-  return v;
-}
-
-export function disconnect() {
-  localStorage.removeItem(KEY);
-  provider()?.p.disconnect?.();
-  dispatchEvent(new Event("sealed-wallet"));
-}
-
-export function current() {
+const read = (k) => {
   try {
-    return JSON.parse(localStorage.getItem(KEY));
+    return JSON.parse(localStorage.getItem(k));
   } catch {
     return null;
   }
+};
+const announce = () => dispatchEvent(new Event("sealed-wallet"));
+const asPlay = (p) => ({ kind: "play", address: p.address, name: "Play wallet" });
+
+/** A legacy Solana transaction: who has to sign it, and who already has. */
+export function signers(tx) {
+  const n = tx[0];
+  const msg = 1 + 64 * n;
+  const required = tx[msg];
+  return Array.from({ length: required }, (_, i) => ({
+    key: b58encode(tx.subarray(msg + 4 + 32 * i, msg + 36 + 32 * i)),
+    signed: tx.subarray(1 + 64 * i, 65 + 64 * i).some((b) => b !== 0),
+  }));
+}
+export const message = (tx) => tx.subarray(1 + 64 * tx[0]);
+
+export function current() {
+  // Practice never opens a real wallet: it always plays from the play wallet.
+  if (practice()) {
+    const p = read(PLAY);
+    return p ? asPlay(p) : null;
+  }
+  return read(KEY);
 }
 
 export function useWallet() {
@@ -46,7 +50,122 @@ export function useWallet() {
   useEffect(() => {
     const on = () => setW(current());
     addEventListener("sealed-wallet", on);
+    on();
     return () => removeEventListener("sealed-wallet", on);
   }, []);
   return w;
+}
+
+/** The play wallet, made on first use. */
+export async function playWallet() {
+  let p = read(PLAY);
+  if (!p) {
+    let pair;
+    try {
+      pair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+    } catch {
+      throw new Error("This browser cannot make a play wallet. Connect Solflare to play.");
+    }
+    const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
+    p = { address: b58encode(pub), jwk: await crypto.subtle.exportKey("jwk", pair.privateKey) };
+    localStorage.setItem(PLAY, JSON.stringify(p));
+  }
+  if (!practice()) localStorage.setItem(KEY, JSON.stringify(asPlay(p)));
+  announce();
+  return asPlay(p);
+}
+
+// ---- your own wallet (Wallet Standard) ----------------------------------------------
+const found = [];
+let listening = false;
+let active = null; // { wallet, account }
+
+function discover() {
+  if (listening) return;
+  listening = true;
+  const api = Object.freeze({
+    register: (...wallets) => {
+      for (const w of wallets) if (!found.includes(w)) found.push(w);
+      dispatchEvent(new Event("sealed-wallets"));
+      return () => {};
+    },
+  });
+  try {
+    addEventListener("wallet-standard:register-wallet", (e) => e.detail(api));
+  } catch {}
+  try {
+    dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: api }));
+  } catch {}
+}
+discover();
+
+const usable = (w) =>
+  w?.features?.["standard:connect"] && w.features["solana:signTransaction"] && (w.chains || []).some((c) => c.startsWith("solana:"));
+
+function pick() {
+  const ws = found.filter(usable);
+  return ws.find((w) => /solflare/i.test(w.name)) || ws.find((w) => /phantom/i.test(w.name)) || ws[0] || null;
+}
+
+/** Connects Solflare (or Phantom). Returns null after sending the person to install one. */
+export async function connectOwn({ silent = false } = {}) {
+  const w = pick();
+  if (!w) {
+    if (!silent) window.open("https://solflare.com/download", "_blank", "noopener");
+    return null;
+  }
+  const r = await w.features["standard:connect"].connect(silent ? { silent: true } : undefined);
+  const account = (r?.accounts?.length ? r.accounts : w.accounts)?.[0];
+  if (!account) return null;
+  active = { wallet: w, account };
+  const v = { kind: "own", address: account.address, name: w.name };
+  localStorage.setItem(KEY, JSON.stringify(v));
+  announce();
+  return v;
+}
+
+/** Leaves your own wallet. The play wallet, if this browser has one, takes over. */
+export function disconnectOwn() {
+  try {
+    active?.wallet.features["standard:disconnect"]?.disconnect();
+  } catch {}
+  active = null;
+  const p = read(PLAY);
+  if (p) localStorage.setItem(KEY, JSON.stringify(asPlay(p)));
+  else localStorage.removeItem(KEY);
+  announce();
+}
+
+// A wallet remembered from the last visit reconnects quietly once it shows up.
+addEventListener("sealed-wallets", () => {
+  const w = read(KEY);
+  if (w?.kind === "own" && !active && !practice()) connectOwn({ silent: true }).catch(() => {});
+});
+
+/** Signs a legacy transaction with the wallet in use and returns the signed bytes. */
+export async function signTransaction(tx) {
+  const w = current();
+  if (!w) throw new Error("There is no wallet yet.");
+  if (w.kind === "play") {
+    const p = read(PLAY);
+    const i = signers(tx).findIndex((s) => s.key === w.address);
+    if (i < 0) throw new Error("This transaction does not ask for this wallet.");
+    const key = await crypto.subtle.importKey("jwk", p.jwk, { name: "Ed25519" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, key, message(tx)));
+    const out = tx.slice();
+    out.set(sig, 1 + 64 * i);
+    return out;
+  }
+  if (!active || active.account.address !== w.address) await connectOwn();
+  if (!active) throw new Error("Open your wallet and try again.");
+  const sign = active.wallet.features["solana:signTransaction"].signTransaction;
+  let out;
+  try {
+    [out] = await sign({ account: active.account, transaction: tx, chain: CHAIN });
+  } catch (e) {
+    // A wallet that does not list devnet refuses the chain hint; the bytes are the same.
+    if (!/chain/i.test(e?.message || "")) throw e;
+    [out] = await sign({ account: active.account, transaction: tx });
+  }
+  return new Uint8Array(out.signedTransaction);
 }

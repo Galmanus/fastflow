@@ -1,0 +1,21 @@
+// Up and Down are always drawn as well as coloured, so they never rely on colour alone.
+export const Up = (p) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" {...p}>
+    <path d="M12 5.5 19.5 18h-15z" fill="currentColor" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" />
+  </svg>
+);
+
+export const Down = (p) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" {...p}>
+    <path d="M12 18.5 4.5 6h15z" fill="currentColor" stroke="currentColor" strokeWidth="3" strokeLinejoin="round" />
+  </svg>
+);
+
+export const Arrow = ({ side, ...p }) => (side === "yes" ? <Up {...p} /> : <Down {...p} />);
+
+export const Sound = ({ on }) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 9.5v5h3.500l4.500 4v-13l-4.500 4z" fill="currentColor" />
+    {on ? <path d="M16 8.500a5 5 0 0 1 0 7M18.800 6a8.500 8.500 0 0 1 0 12" /> : <path d="m16.500 9.500 5 5m0-5-5 5" />}
+  </svg>
+);

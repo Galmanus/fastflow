@@ -1,0 +1,207 @@
+import { useEffect, useRef, useState } from "react";
+import { node } from "../node.js";
+import { now, useNow } from "../clock.js";
+import { usd, clock, sideName } from "../market.js";
+import { useTickets } from "../tickets.js";
+import { sfx } from "../sfx.js";
+import Arena from "./Arena.jsx";
+import Chips from "./Chips.jsx";
+import Digits from "./Digits.jsx";
+import { Up, Down } from "./icons.jsx";
+
+const STAMP_SECS = 9;
+
+// The oracle's own price readings for this asset: the last quarter hour, then each new one.
+function useReadings(asset) {
+  const [pts, setPts] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    setPts([]);
+    const merge = (add) =>
+      alive &&
+      setPts((p) => {
+        const m = new Map(p);
+        for (const [ts, v] of add) m.set(ts, v);
+        return [...m].sort((a, b) => a[0] - b[0]).slice(-600);
+      });
+    const t = Math.floor(now());
+    node
+      .history(asset, t - 900, t)
+      .then((h) => merge(h.points || []))
+      .catch(() => {});
+    const tick = () =>
+      node
+        .price(asset)
+        .then((p) => merge([[p.ts, p.usd]]))
+        .catch(() => {});
+    tick();
+    const iv = setInterval(tick, 4000);
+    return () => {
+      alive = false;
+      clearInterval(iv);
+    };
+  }, [asset]);
+  return pts;
+}
+
+// The round being played, as a playing field: the start price is the line across the
+// middle, Up owns the top half and Down the bottom, and the ball is the price.
+export default function Stage({ asset, assets, onAsset, rounds }) {
+  const { playing, finishing, next, past } = rounds;
+  const t = useNow(200);
+  const readings = useReadings(asset);
+  const tickets = useTickets();
+
+  // A round that just got its result stays on stage for a moment, stamped.
+  const [stamp, setStamp] = useState(null);
+  const watched = useRef(null);
+  useEffect(() => {
+    if (finishing) watched.current = finishing.market;
+  }, [finishing?.market]);
+  useEffect(() => {
+    if (!watched.current) return;
+    const done = past.find((m) => m.market === watched.current);
+    if (done) {
+      watched.current = null;
+      setStamp({ market: done.market, until: now() + STAMP_SECS });
+    }
+  }, [past]);
+  const stamped = (stamp && t < stamp.until && past.find((m) => m.market === stamp.market)) || null;
+
+  const r = stamped || finishing || playing;
+  const latest = readings.length ? readings[readings.length - 1][1] : null;
+
+  let g = null;
+  if (r && r.price_open != null) {
+    const L = r.lock_ts;
+    const E = r.end_ts;
+    const open = r.price_open;
+    const from = r.open_obs_ts ?? L;
+    const stop = r.close_obs_ts ?? E;
+    const closed = r.price_close != null;
+    // Until the oracle signs the result, nothing read after the finish is shown.
+    const pts = [[from, open], ...readings.filter(([ts]) => ts > from && ts < stop)];
+    if (closed) pts.push([stop, r.price_close]);
+    const cur = pts[pts.length - 1][1];
+    const half = Math.max(Math.max(...pts.map(([, v]) => Math.abs(v - open))) * 1.35, open * 0.0004);
+    g = {
+      open,
+      cur,
+      diff: cur - open,
+      // Roughly where the ball is, to keep its tag inside the field.
+      late: closed || (t - L) / (E - L) > 0.62,
+      high: 0.5 - (cur - open) / (2 * half) < 0.3,
+      arena: { L, E, open, pts, closed, outcome: r.outcome ?? null },
+    };
+  }
+
+  const lead = r?.outcome ?? (g ? (g.diff > 0 ? "yes" : "no") : null);
+  const side = !lead ? "idle" : lead === "yes" ? "up" : "down";
+  const shown = g ? g.cur : latest;
+
+  const placed = (m) => (m ? tickets.filter((x) => x.market === m.market && x.state !== "sending") : []);
+  const mine = placed(r);
+  const queued = placed(next).length > 0;
+  let you = null;
+  let mood = "";
+  if (mine.length && lead) {
+    const ahead = mine.filter((x) => x.side === lead).length;
+    mood = ahead ? " field__you--ahead" : " field__you--behind";
+    const done = r.outcome != null;
+    you =
+      mine.length === 1
+        ? `Your ${sideName(mine[0].side)} ${done ? (ahead ? "won" : "lost") : ahead ? "is winning" : "is behind"}`
+        : `${ahead} of your ${mine.length} picks ${done ? "won" : "are winning"}`;
+  }
+
+  // Your side taking the lead, or losing it, is heard as well as seen.
+  const ahead = mine.length && lead && !r.outcome ? mine.some((x) => x.side === lead) : null;
+  const heard = useRef({ market: null, ahead: null });
+  useEffect(() => {
+    const was = heard.current;
+    if (ahead != null && was.ahead != null && was.market === r?.market && was.ahead !== ahead) (ahead ? sfx.ahead : sfx.behind)();
+    heard.current = { market: r?.market ?? null, ahead };
+  }, [ahead, r?.market]);
+  // The last ten seconds of a round you are in.
+  const tense = r === playing && mine.length > 0 && r.end_ts - t <= 10 && r.end_ts - t > 0;
+
+  // What this round is to the person looking at it.
+  const status = !r ? null : stamped ? "Finished" : finishing ? "Finishing" : mine.length ? "Your round" : "Playing now";
+  // A round you are not in: say so, and say where to act.
+  const hint =
+    !r || stamped || finishing || mine.length
+      ? null
+      : queued
+        ? "Your round is next. It starts when this one ends."
+        : "This round is closed. Pick a side for the next one.";
+
+  let note = null;
+  if (!r) note = next ? `The first round starts in ${clock(next.lock_ts - t)}.` : "No round is running right now.";
+  else if (!stamped && finishing) note = "Time. Reading the final price.";
+  else if (!stamped && r.price_open == null) note = "The round has started. Reading the starting price.";
+
+  return (
+    <section className={`stage stage--${side}${tense ? " stage--tense" : ""}`} aria-label={`${asset} round being played`}>
+      <header className="stage__head">
+        {status && (
+          <span className={`live${mine.length ? " live--yours" : ""}`}>
+            {!stamped && <i aria-hidden="true" />}
+            {status}
+          </span>
+        )}
+        {assets.length > 1 ? (
+          <div className="pick" role="tablist" aria-label="Asset">
+            {assets.map((a) => (
+              <button key={a} role="tab" aria-selected={a === asset} className={a === asset ? "is-on" : ""} onClick={() => onAsset(a)}>
+                {a}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="stage__asset">{asset}</span>
+        )}
+        <span className="stage__price">{shown != null ? <Digits text={`$${usd(shown, asset)}`} /> : "…"}</span>
+        {g && (
+          <span className="stage__delta" key={side}>
+            {g.diff > 0 ? <Up /> : g.diff < 0 ? <Down /> : null}
+            {g.diff === 0
+              ? "Level with the start. Level counts as Down."
+              : `$${usd(Math.abs(g.diff), asset)} ${g.diff > 0 ? "above" : "below"} the start`}
+          </span>
+        )}
+      </header>
+      {hint && !note && <p className="stage__hint">{hint}</p>}
+
+      <div className="field" key={r?.market || "idle"}>
+        <Arena data={g?.arena || null} />
+        <span className="field__label field__label--up">
+          Up wins <Up />
+        </span>
+        <span className="field__label field__label--down">
+          Down wins <Down />
+        </span>
+        {g && (
+          <div className="field__start">
+            <span>Start ${usd(g.open, asset)}</span>
+          </div>
+        )}
+        {hint && !note && <p className="field__hint">{hint}</p>}
+        {g && you && <span className={`field__you${mood}${g.late ? " field__you--left" : ""}${g.high ? " field__you--under" : ""}`}>{you}</span>}
+        {note && (
+          <div className="field__note">
+            <p>{note}</p>
+          </div>
+        )}
+        {stamped && (
+          <div className="field__note">
+            <p className="stamp">{sideName(stamped.outcome)} wins</p>
+          </div>
+        )}
+      </div>
+
+      <footer className="stage__foot">
+        {r ? <Chips round={r} mine={mine} /> : <p className="chips__note">The picks of each round show up here, face down.</p>}
+      </footer>
+    </section>
+  );
+}

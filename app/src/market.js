@@ -1,44 +1,77 @@
-// Reading a market for people: the oracle writes questions like
-// "Will SOL/USD (CoinGecko) be above $59.63 at 21:00 BRT on Dec 7, 2026?".
-// The headline shows the same question in the viewer's own clock.
+// Reading rounds for people.
 import { b58decode } from "./chain.js";
 
 export const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
 export const pubkeyHex = (pk) => hex(b58decode(pk));
 
-export function resolvesAt(m) {
-  // The oracle closes each market at the top of the hour and reads the price
-  // right then (client/src/bin/vsm.rs next_close, oracle_tick).
-  return m.close_ts;
-}
+// dp: the decimals that still mean something over a five-minute round.
+export const ASSETS = {
+  SOL: { name: "Solana", dp: 4 },
+  BTC: { name: "Bitcoin", dp: 2 },
+  ETH: { name: "Ethereum", dp: 2 },
+};
 
-export const ASSETS = { SOL: "Solana", BTC: "Bitcoin", ETH: "Ethereum" };
+export const assetOf = (m) => m.asset || (m.question?.match(/Will (\w+)\/USD/) || [])[1] || "SOL";
 
-export function assetOf(m) {
-  return m.asset || (m.question.match(/Will (\w+)\/USD/) || [])[1] || "SOL";
-}
+export const usd = (v, asset = "SOL") => {
+  const dp = ASSETS[asset]?.dp ?? 2;
+  return v.toLocaleString("en-US", { minimumFractionDigits: dp, maximumFractionDigits: dp });
+};
 
-export const usd = (v) => v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-export function headline(m) {
-  const price = m.price_open ?? Number((m.question.match(/\$([\d.]+)/) || [])[1]);
-  if (!price) return m.question;
-  const at = new Date(resolvesAt(m) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return `Will ${assetOf(m)} be above $${usd(price)} at ${at}?`;
-}
-
-export function clock(secs) {
-  const s = Math.max(0, Math.floor(secs));
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const ss = String(s % 60).padStart(2, "0");
-  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
-}
-
-export const dollars = (units) =>
+/** Play dollars from the token's base units (6 decimals). */
+export const money = (units) =>
   (Number(units) / 1e6).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-export const short = (s, n = 4) => (s && s.length > n * 2 + 1 ? `${s.slice(0, n)}…${s.slice(-n)}` : s || "");
+export const times = (x) => `${x >= 10 ? x.toFixed(1) : x.toFixed(2)}x`;
 
+export const hhmm = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** A countdown: it reads 0:00 exactly when the time is up. */
+export function clock(secs) {
+  const s = Math.max(0, Math.ceil(secs));
+  const m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+export const short = (s, n = 4) => (s && s.length > n * 2 + 1 ? `${s.slice(0, n)}…${s.slice(-n)}` : s || "");
+export const sideName = (side) => (side === "yes" ? "Up" : "Down");
+
+// Practice rounds have no transactions to show.
+export const onChain = (sig) => !!sig && sig !== "practice";
 export const tx = (sig) => `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
 export const addr = (a) => `https://explorer.solana.com/address/${a}?cluster=devnet`;
+
+// The node refuses a call this close to the start (client/src/bin/vsm-node.rs).
+export const GUARD = 5;
+
+export const isRound = (m) => Number(m.round_secs) > 0;
+
+/**
+ * The rounds of one asset at time `t` (node clock):
+ *   next       takes calls now
+ *   playing    started, not finished
+ *   finishing  time is up, the final price is not signed yet
+ *   past       has a result, newest first
+ */
+export function view(markets, asset, t) {
+  const mine = (markets || []).filter((m) => isRound(m) && assetOf(m) === asset);
+  const live = mine.filter((m) => !m.outcome && m.stage !== "void");
+  const first = (list, key) => list.sort((a, b) => key(a) - key(b))[0] || null;
+  return {
+    next: first(live.filter((m) => m.lock_ts - t > GUARD), (m) => m.lock_ts),
+    playing: first(live.filter((m) => m.lock_ts <= t && t < m.end_ts), (m) => -m.lock_ts),
+    finishing: first(live.filter((m) => m.end_ts <= t && t - m.end_ts < 100), (m) => -m.end_ts),
+    past: mine.filter((m) => m.outcome || m.stage === "void").sort((a, b) => b.end_ts - a.end_ts),
+  };
+}
+
+/**
+ * What one winning call is paid: `share` in base units and `x` as a multiple of its cost.
+ * Null until the winners are counted (the program fixes the share at the first payout).
+ */
+export function paid(m, t) {
+  if (!m?.outcome || !m.winners) return null;
+  if (!Number(m.share) && t < m.reveal_end_ts) return null;
+  const share = Number(m.share) || Math.floor(Number(m.pot) / m.winners);
+  return { share, x: share / Number(m.ticket_amount) };
+}

@@ -1,17 +1,26 @@
-// The Vineland node relays a bet: it proves that a demo note belongs to the crowd
-// (a post-quantum STARK, verified on Solana) and pays the fees. It only ever sees
-// the ticket commitment: the side, the salt and the bettor's Falcon key stay in
-// this browser until the bettor reveals a winning ticket.
+// The Vineland node relays calls and pays their fees. It only ever sees a call's
+// commitment: the side, the salt and the Falcon key stay in this browser, and the payout
+// instructions it holds are locked in time until the round ends.
 //
-// Where the node lives: ?node=<url>, else VITE_NODE_URL, else /node.json on the
-// site (so a new tunnel URL needs no rebuild). ?mock=1 runs a local stand-in.
+// Where the node lives: ?node=<url>, else VITE_NODE_URL, else /node.json on the site (so a
+// new tunnel URL needs no rebuild). When it does not answer, when it runs no rounds yet,
+// or with ?practice=1, the page plays practice rounds against a stand-in: same screens,
+// a simulated price, nothing on Solana.
+import { syncClock } from "./clock.js";
+import { b58encode, b58decode } from "./chain.js";
 
 const params = new URLSearchParams(location.search);
-export const MOCK = params.get("mock") === "1" || import.meta.env.VITE_MOCK === "1";
-let base = params.get("node") || import.meta.env.VITE_NODE_URL || "";
+const FORCED = params.get("practice") === "1" || params.get("mock") === "1" || import.meta.env.VITE_MOCK === "1";
+let base = (params.get("node") || import.meta.env.VITE_NODE_URL || "").replace(/\/$/, "");
+let impl = null;
+let mode = "loading"; // loading | live | practice
+let why = null; // forced | offline | engine
 
-export async function nodeUrl() {
-  if (MOCK || base) return base;
+export const practice = () => mode === "practice";
+export const practiceReason = () => why;
+
+async function nodeUrl() {
+  if (base) return base;
   try {
     const r = await fetch("/node.json", { cache: "no-store" });
     if (r.ok) base = ((await r.json()).url || "").replace(/\/$/, "");
@@ -19,128 +28,320 @@ export async function nodeUrl() {
   return base;
 }
 
-async function call(method, path, body) {
-  const url = await nodeUrl();
-  if (!url) throw new Error("No node is configured.");
-  const res = await fetch(url + path, {
-    method,
-    headers: { "ngrok-skip-browser-warning": "1", ...(body ? { "content-type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `The node answered ${res.status}.`);
-  return data;
+async function call(method, path, body, ms = 20000) {
+  if (!base) throw new Error("No node is configured.");
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  try {
+    const res = await fetch(base + path, {
+      method,
+      signal: ctl.signal,
+      headers: body ? { "content-type": "application/json" } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const e = new Error(data.error || `The node answered ${res.status}.`);
+      e.code = data.code || null;
+      throw e;
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 const real = {
-  health: () => call("GET", "/api/health"),
+  health: async () => {
+    const t0 = performance.now();
+    const h = await call("GET", "/api/health", null, 6000);
+    syncClock(h.now, performance.now() - t0);
+    return h;
+  },
   markets: () => call("GET", "/api/markets"),
-  bet: (market, commitment, mode = "fast") => call("POST", `/api/market/${market}/bet`, { commitment, mode }),
+  tickets: (market) => call("GET", `/api/market/${market}/tickets`),
+  price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
+  history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),
+  bet: (market, commitment, mode = "fast", owner) => call("POST", `/api/market/${market}/bet`, { commitment, mode, owner }),
   job: (id) => call("GET", `/api/jobs/${id}`),
   ticket: (market, c) => call("GET", `/api/tickets/${c}?market=${market}`),
   destination: (owner) => call("POST", "/api/destination", { owner }),
-  reveal: (c, body) => call("POST", `/api/tickets/${c}/reveal`, body),
-  claim: (c, body) => call("POST", `/api/tickets/${c}/claim`, body),
+  reveal: (c, body) => call("POST", `/api/tickets/${c}/reveal`, body, 60000),
+  claim: (c, body) => call("POST", `/api/tickets/${c}/claim`, body, 60000),
   autocollect: (c, body) => call("POST", `/api/tickets/${c}/autocollect`, body),
   autoStatus: (c) => call("GET", `/api/tickets/${c}/autocollect`),
-  price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
-  history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),
-  tickets: (market) => call("GET", `/api/market/${market}/tickets`),
+  playStart: (owner) => call("POST", "/api/play/start", { owner }, 40000),
+  playSubmit: (tx) => call("POST", "/api/play/submit", { tx }, 60000),
+  playBalance: (owner) => call("GET", `/api/play/balance?owner=${owner}`),
 };
 
-// ---- stand-in for design work: same shapes, fast clock --------------------------
-function mockNode() {
-  const now = () => Math.floor(Date.now() / 1000);
-  const hour = Math.ceil(now() / 3600) * 3600;
-  const open = {
-    market: "BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N",
-    question: "Will SOL/USD (CoinGecko) be above $59.63 at 21:00 BRT on Dec 7, 2026?",
-    phase: "open",
-    close_ts: hour,
-    reveal_end_ts: null,
-    resolve_sig: null,
-    ticket_amount: 980300,
-    pot: 3 * 980300,
-    sealed_count: 3,
-    winners: 0,
-    outcome: null,
-    price_open: 59.63,
-    price_close: null,
+// ---- practice: the same shapes on a simulated price, at one-minute rounds ---------------
+function practiceNode() {
+  const R = Math.min(600, Math.max(20, Number(params.get("round")) || 60));
+  const REVEAL = Math.max(8, Math.round(R / 5));
+  const OBS = R >= 120 ? 10 : 3; // seconds between price readings
+  const TICKET = 980300;
+  const BASE = { SOL: 59.2, BTC: 47699.6, ETH: 1453.9 };
+  const LIST = (params.get("assets") || "SOL").split(",").filter((a) => BASE[a]);
+  const T = () => Date.now() / 1000;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const wave = (t) => 0.0011 * Math.sin(t / 41) + 0.0007 * Math.sin(t / 13.7 + 1) + 0.0004 * Math.sin(t / 4.3 + 2);
+  const at = (a, t) => BASE[a] * (1 + wave(t));
+  const after = (t) => Math.ceil(t / OBS) * OBS; // the first reading at or after t
+  const rnd = (n) => {
+    let x = (n ^ 0x9e3779b9) >>> 0;
+    x = Math.imul(x ^ (x >>> 16), 0x85ebca6b) >>> 0;
+    x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0;
+    return ((x ^ (x >>> 16)) >>> 0) / 4294967296;
   };
-  const past = [1, 2, 3].map((k) => ({
-    ...open,
-    market: `Past${k}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.slice(0, 44),
-    question: `Will SOL/USD (CoinGecko) be above $${(59.2 + k * 0.17).toFixed(2)} at ${21 - k}:00 BRT on Dec 7, 2026?`,
-    phase: "swept",
-    close_ts: hour - k * 3600,
-    reveal_end_ts: hour - k * 3600 + 600,
-    resolve_sig: "5iB5iVafn8cLpAjGDXRLEee1BjN9J35wsEaZfJiapmdaHbDaQyfo5evs7prspN24S9AwsJQuDVysS54ZnGBe42W6",
-    sealed_count: 2 + k,
-    pot: (2 + k) * 980300,
-    winners: 1,
-    outcome: k % 2 ? "yes" : "no",
-    price_open: 59.2 + k * 0.17,
-    price_close: 59.2 + k * 0.17 + (k % 2 ? 0.21 : -0.13),
-  }));
-  const jobs = {};
-  // A deterministic stand-in price path around the threshold.
-  const BASE = { SOL: 59.63, BTC: 91234.5, ETH: 3012.4 };
-  const walk = (t) => 59.63 + 0.18 * Math.sin(t / 420) + 0.07 * Math.sin(t / 97) + 0.03 * Math.sin(t / 23);
+  const key32 = (label, n) => {
+    const b = new Uint8Array(32);
+    b.set(new TextEncoder().encode(label).slice(0, 24));
+    new DataView(b.buffer).setUint32(28, n >>> 0);
+    return b58encode(b);
+  };
+  const cOf = (L, i) => {
+    let s = "";
+    for (let k = 0; k < 8; k++) s += Math.floor(rnd(L * 131 + i * 17 + k) * 4294967296).toString(16).padStart(8, "0");
+    return s;
+  };
+  // A legacy transaction with one empty signature slot, so signing works as it does live.
+  const dummyTx = (owner) => {
+    const b = new Uint8Array(1 + 64 + 3 + 1 + 32 + 32 + 1);
+    b[0] = 1;
+    b[65] = 1;
+    b[68] = 1;
+    b.set(b58decode(owner), 69);
+    return btoa(String.fromCharCode(...b));
+  };
+
+  const mine = new Map(); // commitment -> { market, ts, side, paid }
+  const purse = { exists: false, balance: 0, allowance: 0 };
+  const jobs = new Map();
+  const byId = new Map(); // market -> [asset, lock]
+  let pending = { mint: 0, approve: 0 };
+
+  function round(a, L) {
+    const t = T();
+    const E = L + R;
+    const id = key32(`practice-${a}-`, L);
+    byId.set(id, [a, L]);
+    const oT = after(L);
+    const cT = after(E);
+    const openV = at(a, oT);
+    const closeV = at(a, cT);
+    const opened = t >= oT + 1;
+    const resolved = t >= cT + 2;
+    const outcome = resolved ? (closeV > openV ? "yes" : "no") : null;
+    const resolvedTs = cT + 2;
+    const revealEnd = resolvedTs + REVEAL;
+    const others = 1 + Math.floor(rnd(L) * 6);
+    const all = [
+      { c: cOf(L, 90), side: "yes", ts: L - 2 * R + 2, house: true },
+      { c: cOf(L, 91), side: "no", ts: L - 2 * R + 3, house: true },
+      ...Array.from({ length: others }, (_, i) => ({
+        c: cOf(L, i),
+        side: rnd(L * 31 + i) < 0.5 ? "yes" : "no",
+        ts: L - 4 - rnd(L * 7 + i) * (2 * R - 12),
+        house: false,
+      })),
+      ...[...mine].filter(([, v]) => v.market === id).map(([c, v]) => ({ c, side: v.side, ts: v.ts, house: false })),
+    ]
+      .filter((x) => x.ts <= t)
+      .sort((x, y) => x.ts - y.ts);
+    const win = outcome ? all.filter((x) => x.side === outcome) : [];
+    const shown = win.filter((_, i) => t >= resolvedTs + 1.5 + i * 1.3); // winners open one by one
+    const settled = resolved && t >= revealEnd;
+    const pot = all.length * TICKET;
+    return {
+      all,
+      win,
+      shown,
+      settled,
+      revealEnd,
+      pub: {
+        market: id,
+        asset: a,
+        question: `Will ${a}/USD be higher at the finish than at the start? (practice)`,
+        phase: resolved ? "resolved" : "open",
+        close_ts: L,
+        lock_ts: L,
+        end_ts: E,
+        round_secs: R,
+        stage: t < L ? "open" : !resolved ? "live" : settled ? "settled" : "opening",
+        reveal_end_ts: resolved ? revealEnd : null,
+        resolve_sig: resolved ? "practice" : null,
+        ticket_amount: TICKET,
+        pot,
+        sealed_count: all.length,
+        seed_per_side: 1,
+        winners: settled ? win.length : shown.length,
+        share: settled && win.length ? Math.floor(pot / win.length) : 0,
+        outcome,
+        price_open: opened ? openV : null,
+        price_close: resolved ? closeV : null,
+        open_obs_ts: opened ? oT : null,
+        close_obs_ts: resolved ? cT : null,
+      },
+    };
+  }
+  const roundOf = (id) => {
+    const at = byId.get(id);
+    return at ? round(at[0], at[1]) : null;
+  };
+  const fail = (code, error) => {
+    const e = new Error(error);
+    e.code = code;
+    throw e;
+  };
+  const account = key32("practice-purse-", 1);
+
   return {
-    health: async () => ({ ok: true, unspent_notes: 12, relayer_sol: 6.2, queue: 0 }),
-    markets: async () => [
-      { ...open, asset: "SOL" },
-      { ...open, asset: "BTC", market: "BtcMockaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", question: "Will BTC/USD be above $91234.50 at 21:00 UTC on Dec 7, 2026?", price_open: 91234.5, sealed_count: 7, pot: 7 * 980300 },
-      { ...open, asset: "ETH", market: "EthMockaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", question: "Will ETH/USD be above $3012.40 at 21:00 UTC on Dec 7, 2026?", price_open: 3012.4, sealed_count: 2, pot: 2 * 980300 },
-      ...past,
-    ],
-    bet: async (_m, commitment, mode = "fast") => {
-      const id = Math.random().toString(16).slice(2);
-      jobs[id] = { t0: Date.now(), commitment, fast: mode === "fast" };
-      return { job: id, position: 0 };
+    health: async () => ({ ok: true, now: T(), queue: 0 }),
+    markets: async () => {
+      const cur = Math.floor(T() / R) * R;
+      const out = [];
+      for (const a of LIST) for (let k = -10; k <= 2; k++) out.push(round(a, cur + k * R).pub);
+      return out;
     },
-    job: async (id) => {
-      const s = (Date.now() - jobs[id].t0) / 1000;
-      if (jobs[id].fast) {
-        const stage = s < 2.6 ? "sealing" : "done";
-        if (stage === "done" && !jobs[id].counted) {
-          jobs[id].counted = true;
-          open.sealed_count += 1;
-          open.pot += 980300;
-        }
-        return { stage, landed: stage === "done" ? 1 : 0, total: 1, position: 0, signature: stage === "done" ? "2ZXZB4LEyh3ohnCExqdb5imTvbhcs6PExctVYJekhH2EtxxizABt7t6jGT3aLd3hes78BVSqaMZy5mbPkxRh7P25" : null };
+    tickets: async (id) => {
+      const r = roundOf(id);
+      if (!r) return [];
+      return r.all.map((x) => ({
+        commitment: x.c,
+        state: r.win.includes(x) && r.settled ? "claimed" : r.shown.includes(x) ? "revealed" : "sealed",
+        side: null,
+        ts: Math.floor(x.ts),
+        signature: "practice",
+        house: x.house,
+      }));
+    },
+    price: async (a = "SOL") => {
+      const ts = Math.floor(T() / OBS) * OBS;
+      return { usd: at(a, ts), ts, source: "practice" };
+    },
+    history: async (a, from, to) => {
+      const points = [];
+      for (let ts = after(from); ts <= to; ts += OBS) points.push([ts, at(a, ts)]);
+      return { points, source: "practice" };
+    },
+    bet: async (id, c, _mode, owner) => {
+      const where = byId.get(id);
+      if (!owner) fail("wallet", "Connect a wallet to play");
+      if (!where) fail("market", "No such round");
+      if (where[1] - T() < 4) fail("locked", "This round just locked");
+      if (purse.allowance < TICKET) fail("approve", "Approve play dollars first");
+      if (purse.balance < TICKET) fail("funds", "Not enough play dollars");
+      const job = Math.random().toString(16).slice(2);
+      jobs.set(job, { t0: Date.now(), c, id });
+      return { job, position: 0, mode: "fast" };
+    },
+    job: async (j) => {
+      const x = jobs.get(j);
+      if (!x) return { error: "unknown job" };
+      if (Date.now() - x.t0 < 900) return { stage: "sealing", landed: 0, total: 1 };
+      if (!x.done) {
+        x.done = true;
+        purse.balance -= TICKET;
+        mine.set(x.c, { market: x.id, ts: T() });
       }
-      const landed = Math.min(213, Math.max(0, Math.floor((s - 3) * 12)));
-      const stage = s < 1.5 ? "opening" : s < 3 ? "proving" : landed < 213 ? "verifying" : s < 22 ? "sealing" : "done";
-      if (stage === "done" && !jobs[id].counted) {
-        jobs[id].counted = true;
-        open.sealed_count += 1;
-        open.pot += 980300;
-      }
-      return { stage, landed, total: 213, position: 0, commitment: jobs[id].commitment };
+      return { stage: "done", landed: 1, total: 1, signature: "practice" };
     },
     ticket: async () => ({ state: "sealed" }),
-    destination: async () => ({ token_account: "C8mSmockmockmockmockmockmockmockmockmockkYrV" }),
-    reveal: async () => ({ signature: "2M3taQZsjWGo2ouSW2Uzyx2iQogTcPm5AQNGFu2sVzAxR5qBHYiyD6q2P89cDwGiaPs1VZXTDERWeVaE8p2hV7GG" }),
-    claim: async () => ({ signature: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" }),
-    autocollect: async () => ({ ok: true }),
-    // Test hook for the win moment: commitments starting with deadbeef are paid.
-    autoStatus: async (c) => (c.startsWith("deadbeef") ? { state: "paid", claim_tx: "48RvLKtNMdxzTUwddSUP6nZ3AwadYFR5THL8eYhHEotPvP7hqdYCPpoxjSR1w5rVCda6FGUVP26BHpLbrsv28UDv" } : { state: "waiting" }),
-    price: async (asset = "SOL") => ({ usd: walk(now()) * BASE[asset] / 59.63, ts: now(), source: "mock" }),
-    history: async (asset, from, to) => {
-      const pts = [];
-      for (let t = from; t <= to; t += 60) pts.push([t, (walk(t) * BASE[asset]) / 59.63]);
-      return { points: pts, source: "mock" };
+    destination: async () => ({ token_account: account }),
+    reveal: async () => ({ signature: "practice" }),
+    claim: async () => ({ signature: "practice" }),
+    autocollect: async (c, body) => {
+      const m = mine.get(c);
+      if (m) m.side = body.practice_side;
+      return { ok: true };
     },
-    tickets: async () =>
-      Array.from({ length: open.sealed_count }, (_, i) => ({
-        commitment: (i * 2654435761 >>> 0).toString(16).padStart(8, "0").repeat(8),
-        state: "sealed",
-        side: null,
-        ts: now() - i * 97 - 5,
-        signature: "2ZXZB4LEyh3ohnCExqdb5imTvbhcs6PExctVYJekhH2EtxxizABt7t6jGT3aLd3hes78BVSqaMZy5mbPkxRh7P25",
-      })),
+    autoStatus: async (c) => {
+      const m = mine.get(c);
+      const r = m && roundOf(m.market);
+      if (!r) return { state: "none" };
+      if (!r.pub.outcome) return { state: "waiting" };
+      if (m.side !== r.pub.outcome) return { state: "lost" };
+      if (T() < r.revealEnd + 1.5) return { state: "revealed", reveal_tx: "practice" };
+      if (!m.paid) {
+        m.paid = true;
+        purse.balance += r.pub.share;
+      }
+      return { state: "paid", reveal_tx: "practice", claim_tx: "practice" };
+    },
+    playStart: async (owner) => {
+      const mint = purse.balance < 2 * TICKET ? 20_000_000 - purse.balance : 0;
+      const approve = purse.allowance < 100_000_000 ? 1_000_000_000 : 0;
+      const ready = !mint && !approve;
+      pending = { mint, approve };
+      return { ready, tx: ready ? undefined : dummyTx(owner), token_account: account, balance: purse.balance, allowance: purse.allowance, grant: { mint, approve } };
+    },
+    playSubmit: async () => {
+      await sleep(600);
+      purse.exists = true;
+      purse.balance += pending.mint;
+      if (pending.approve) purse.allowance = pending.approve;
+      pending = { mint: 0, approve: 0 };
+      return { signature: "practice", balance: purse.balance, allowance: purse.allowance };
+    },
+    playBalance: async () => ({
+      token_account: account,
+      exists: purse.exists,
+      balance: purse.balance,
+      allowance: purse.allowance,
+      ready: purse.balance >= TICKET && purse.allowance >= TICKET,
+    }),
   };
 }
 
-export const node = MOCK ? mockNode() : real;
+let booting;
+/** Decides once whether this page plays live or practice. Resolves to "live" or "practice". */
+export function boot() {
+  booting ||= (async () => {
+    if (FORCED) why = "forced";
+    else {
+      try {
+        await nodeUrl();
+        await real.health();
+        const ms = await real.markets();
+        if (ms.some((m) => Number(m.round_secs) > 0)) {
+          impl = real;
+          mode = "live";
+          return mode;
+        }
+        why = "engine";
+      } catch {
+        why = "offline";
+      }
+    }
+    impl = practiceNode();
+    mode = "practice";
+    return mode;
+  })();
+  return booting;
+}
+
+/** The page is in practice because the node was off or ran no rounds: has that changed? */
+export async function probe() {
+  if (mode !== "practice" || why === "forced") return false;
+  try {
+    if (!params.get("node") && !import.meta.env.VITE_NODE_URL) base = ""; // the address may have moved
+    await nodeUrl();
+    await real.health();
+    return (await real.markets()).some((m) => Number(m.round_secs) > 0);
+  } catch {
+    return false;
+  }
+}
+
+export const node = new Proxy(
+  {},
+  {
+    get:
+      (_, name) =>
+      async (...args) => {
+        await boot();
+        return impl[name](...args);
+      },
+  },
+);
