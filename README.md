@@ -86,7 +86,7 @@ What a trader sees:
 - **One tap to start**: the page makes a wallet in the browser at the first tap and the relayer pays the fees, so a newcomer needs
   no SOL, no extension and no sign-up.
 
-![A round running with a sealed position](docs/media/market.png)
+![The market: a live BTC round, the order ticket and the sealed book](docs/media/market.png)
 
 ## One real round, on chain
 
