@@ -1,12 +1,13 @@
 // Playing: the one-time setup, and one sealed call per tap.
 import { useCallback, useEffect, useState } from "react";
-import { node } from "./node.js";
+import { node, practice } from "./node.js";
 import { falcon } from "./falcon.js";
 import { signTransaction, signers, message } from "./wallet.js";
-import { upsert, remove, deviceKey } from "./tickets.js";
+import { load, upsert, remove, deviceKey, keyOf } from "./tickets.js";
 import { armAutoCollect } from "./autocollect.js";
 import { assetOf, pubkeyHex } from "./market.js";
 import { now } from "./clock.js";
+import { landed, untilLanded } from "./landed.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -19,17 +20,37 @@ export const b64 = {
   },
 };
 
-/** The wallet's play dollars: { exists, balance, allowance, ready } or null. */
+// The balance this device last read for a wallet, shown until the chain answers again.
+const SEEN = "sealed-balance-v1";
+const seenKey = (address) => `${practice() ? "practice" : "live"}:${address}`;
+function recall(address) {
+  try {
+    const v = JSON.parse(localStorage.getItem(SEEN) || "null");
+    return address && v?.key === seenKey(address) ? v.b : null;
+  } catch {
+    return null;
+  }
+}
+function remember(address, b) {
+  try {
+    localStorage.setItem(SEEN, JSON.stringify({ key: seenKey(address), b }));
+  } catch {}
+}
+
+/** The wallet's play dollars: { exists, balance, allowance, ready }, or null while not known. */
 export function useBalance(wallet) {
-  const [b, setB] = useState(null);
   const address = wallet?.address;
+  const [b, setB] = useState(() => recall(address));
   const refresh = useCallback(async () => {
     if (!address) return setB(null);
     try {
-      setB(await node.playBalance(address));
+      const v = await node.playBalance(address);
+      setB(v);
+      remember(address, v);
     } catch {}
   }, [address]);
   useEffect(() => {
+    setB(recall(address));
     refresh();
     const iv = setInterval(refresh, 20000);
     addEventListener("sealed-balance", refresh);
@@ -94,7 +115,9 @@ export async function placeCall(market, side, owner) {
   try {
     const r = await node.bet(market.market, c, "fast", owner);
     for (let i = 0; ; i++) {
-      const j = await node.job(r.job);
+      const j = await node.job(r.job).catch((e) => {
+        throw Object.assign(e, { sent: true }); // queued already: it may land whatever this poll says
+      });
       if (j.error) throw new Error(j.error);
       if (j.stage === "done") {
         upsert({ commitment: c, state: "sealed", bet_tx: j.signature || null });
@@ -104,16 +127,54 @@ export async function placeCall(market, side, owner) {
       await sleep(300);
     }
   } catch (e) {
-    // Refused before anything was sent: forget it. Otherwise ask the node whether it landed.
-    const landed = e.code ? false : await node.ticket(market.market, c).then((t) => !!t?.state, () => false);
-    if (!landed) {
+    // The node answered the request with a refusal: nothing was sent, forget it. Anything
+    // else (no answer, a job that broke off) may still have reached the chain, so ask for a
+    // while before giving the pick up: its salt lives only here.
+    const refused = e.code || (e.status && !e.sent);
+    const fate = refused ? "no" : await untilLanded(() => node.ticket(market.market, c));
+    if (fate === "no") {
       remove(c);
       throw e;
     }
+    // Nobody could say: it stays on this device as "sending" and settleSending() finds out.
+    if (fate === "unknown") throw Object.assign(e, { unknown: true });
     upsert({ commitment: c, state: "sealed" });
   }
   dispatchEvent(new Event("sealed-balance"));
   // The payout is armed in the background; a call never waits for it.
-  armAutoCollect(ticket, key, market, owner).catch(() => upsert({ commitment: c, auto: "failed" }));
+  arm(ticket, key, market, owner);
   return ticket;
+}
+
+/**
+ * Picks left as "sending" (the tab closed mid-tap, the connection dropped): find out what
+ * became of each. On chain: it is the player's, and its payout is armed. Not on chain once
+ * its round has started: it never will be, forget it.
+ */
+export async function settleSending() {
+  for (const t of load().filter((x) => x.state === "sending" && now() - (x.created || 0) > 20)) {
+    let got;
+    try {
+      got = await node.ticket(t.market, t.commitment);
+    } catch {
+      continue; // still no answer: next time
+    }
+    if (landed(got)) {
+      upsert({ commitment: t.commitment, state: "sealed" });
+      const key = keyOf(t);
+      if (key && t.owner && !t.auto) arm(t, key, { market: t.market, end_ts: t.end_ts }, t.owner);
+    } else if (now() > (t.lock_ts || 0) + 30) remove(t.commitment);
+  }
+}
+
+// A pick that is not armed is only paid if the player comes back for it, so a failure
+// (the ticket not yet visible to the node, the drand network not answering) is tried again.
+async function arm(ticket, key, market, owner) {
+  for (const wait of [0, 3000, 8000, 20000]) {
+    if (wait) await sleep(wait);
+    try {
+      return await armAutoCollect(ticket, key, market, owner);
+    } catch {}
+  }
+  upsert({ commitment: ticket.commitment, auto: "failed" });
 }

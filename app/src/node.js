@@ -34,16 +34,24 @@ async function call(method, path, body, ms = 20000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), ms);
   try {
-    const res = await fetch(base + path, {
-      method,
-      signal: ctl.signal,
-      headers: body ? { "content-type": "application/json" } : {},
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetch(base + path, {
+        method,
+        signal: ctl.signal,
+        headers: body ? { "content-type": "application/json" } : {},
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      // No answer at all (offline, a timeout, the tunnel): whether it arrived is not known.
+      throw Object.assign(new Error("Could not reach Sealed."), { code: null, unanswered: true });
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      // The node answered, so it did not do what was asked. `status` says that much.
       const e = new Error(data.error || `The node answered ${res.status}.`);
       e.code = data.code || null;
+      e.status = res.status;
       throw e;
     }
     return data;

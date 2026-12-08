@@ -168,13 +168,18 @@ fn without_urls(line: &str) -> String {
     line.split(' ').map(|w| if w.contains("://") { "(the RPC)" } else { w }).collect::<Vec<_>>().join(" ")
 }
 
+/// What the node answers when `vsm` or the RPC behind it failed. Not 502 or 504: Cloudflare
+/// replaces those from an origin with its own HTML page, which carries no CORS headers, so
+/// the browser reports "Failed to fetch" and the page never learns what went wrong.
+const UPSTREAM_FAILED: u16 = 503;
+
 fn vsm_json(node: &Node, args: &[&str]) -> Reply {
     match vsm(node, args) {
         Ok(out) => match serde_json::from_str::<Value>(&out) {
             Ok(v) => (200, v),
             Err(e) => (500, json!({"error": format!("vsm output: {e}")})),
         },
-        Err(e) => (502, json!({ "error": e })),
+        Err(e) => (UPSTREAM_FAILED, json!({ "error": e })),
     }
 }
 
@@ -182,7 +187,7 @@ fn vsm_json(node: &Node, args: &[&str]) -> Reply {
 fn vsm_tx(node: &Node, args: &[&str]) -> Reply {
     match vsm(node, args) {
         Ok(out) => (200, json!({"tx": out.lines().last().unwrap_or("").trim()})),
-        Err(e) if e.contains("FAIL") || e.starts_with("run vsm") => (502, json!({ "error": e })),
+        Err(e) if e.contains("FAIL") || e.starts_with("run vsm") => (UPSTREAM_FAILED, json!({ "error": e })),
         Err(e) => (409, json!({ "error": e })),
     }
 }
@@ -726,7 +731,7 @@ fn destination(node: &Node, b: &Value) -> Reply {
     match field(b, "owner", is_pubkey) {
         Ok(owner) => match vsm(node, &["destination", "--owner", owner]) {
             Ok(out) => (200, json!({"token_account": out.trim()})),
-            Err(e) => (502, json!({ "error": e })),
+            Err(e) => (UPSTREAM_FAILED, json!({ "error": e })),
         },
         Err(r) => r,
     }
@@ -819,7 +824,7 @@ fn play_transfer(node: &Node, b: &Value, client: Option<&str>) -> Reply {
         },
         Err(e) if e.contains("that many play dollars") => refused(409, "funds", "You do not have that many play dollars"),
         Err(e) if e.contains("already holds") || e.contains("not a token account") => refused(400, "to", &e),
-        Err(e) => (502, json!({"error": e, "code": "failed"})),
+        Err(e) => (UPSTREAM_FAILED, json!({"error": e, "code": "failed"})),
     }
 }
 
@@ -852,7 +857,7 @@ fn play_submit(node: &Node, b: &Value, client: Option<&str>) -> Reply {
         }
         Err(e) if e.contains("not signed") || e.contains("does not match") => refused(400, "unsigned", "The wallet did not sign this transaction"),
         Err(e) if e.contains("expired") => refused(409, "expired", "This approval expired. Start again."),
-        Err(e) => (502, json!({"error": e, "code": "failed"})),
+        Err(e) => (UPSTREAM_FAILED, json!({"error": e, "code": "failed"})),
     }
 }
 
@@ -1320,7 +1325,7 @@ mod tests {
 
     #[test]
     fn a_setup_over_the_cap_is_refused_before_anything_is_sent() {
-        // /nonexistent/vsm: whatever reaches `vsm` answers 502 "run vsm"
+        // /nonexistent/vsm: whatever reaches `vsm` answers 503 "run vsm"
         let full = Node { vsm: PathBuf::from("/nonexistent/vsm"), ..Default::default() };
         let tx = wire(b"create the token account, mint, approve");
         issue(&full, &json!({"tx": tx}), "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV", true);
@@ -1332,12 +1337,12 @@ mod tests {
         // an approval that sets nothing up is not a setup: it goes to `vsm` whatever the caps
         let again = wire(b"approve again");
         issue(&full, &json!({"tx": again}), "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV", false);
-        assert_eq!(play_submit(&full, &json!({"tx": again}), Some("203.0.113.7")).0, 502);
+        assert_eq!(play_submit(&full, &json!({"tx": again}), Some("203.0.113.7")).0, UPSTREAM_FAILED);
 
         // with room, a setup that fails to send is not counted
         let n = node();
         issue(&n, &json!({"tx": tx}), "GQjzQkZP8SefpACkcLpbZLqAo62r3rUzh2FbPDhc96sV", true);
-        assert_eq!(play_submit(&n, &json!({"tx": tx}), Some("203.0.113.7")).0, 502);
+        assert_eq!(play_submit(&n, &json!({"tx": tx}), Some("203.0.113.7")).0, UPSTREAM_FAILED);
         assert!(n.setups.lock().unwrap().is_empty());
     }
 

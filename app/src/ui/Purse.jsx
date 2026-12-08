@@ -37,7 +37,8 @@ export default function Purse({ wallet, balance, live }) {
   const [open, setOpen] = useState(false);
   const [sound, setS] = useState(soundOn);
   const [gain, setGain] = useState(null);
-  const units = balance?.exists ? balance.balance : wallet ? 0 : null;
+  // Not read yet is not zero: nothing is shown until the chain (or this device's memory) says.
+  const units = !wallet || !balance ? null : balance.exists ? balance.balance : 0;
   const shown = useCount(units);
   const prev = useRef(units);
   const root = useRef(null);
@@ -75,7 +76,7 @@ export default function Purse({ wallet, balance, live }) {
       {wallet ? (
         <button className={`purse${gain > 0 ? " purse--gain" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)}>
           <i className="coin" aria-hidden="true" />
-          <span className="purse__amount">${money(shown ?? 0)}</span>
+          <span className="purse__amount">{shown == null ? "\u2026" : `$${money(shown)}`}</span>
           <span className="purse__who">{wallet.kind === "play" ? "Play wallet" : short(wallet.address)}</span>
           {gain ? (
             <span className={`purse__gain${gain < 0 ? " purse__gain--out" : ""}`} key={gain}>

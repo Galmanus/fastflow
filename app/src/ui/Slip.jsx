@@ -32,7 +32,16 @@ function Invite({ asset }) {
 }
 
 const explain = (e) =>
-  WHY[e.code] || (/reject|denied|cancel|closed/i.test(e.message || "") ? "You closed the wallet window. Nothing was placed." : e.message);
+  WHY[e.code] ||
+  (e.unknown
+    ? "Could not reach Sealed. If your pick went through, it shows up here once you are back online."
+    : e.unanswered
+    ? "Could not reach Sealed, so nothing was placed. Check your connection and tap again."
+    : e.status >= 500
+      ? "Solana did not answer just now, so nothing was placed. Tap again in a moment."
+      : /reject|denied|cancel|closed/i.test(e.message || "")
+        ? "You closed the wallet window. Nothing was placed."
+        : e.message);
 
 // A coin leaves the balance for the button that was tapped: a pick is paid for.
 function spend(to) {

@@ -4,7 +4,7 @@ import { useNow, now } from "./clock.js";
 import { isActive } from "./active.js";
 import { view, ASSETS, assetOf, isRound } from "./market.js";
 import { useWallet } from "./wallet.js";
-import { useBalance } from "./play.js";
+import { useBalance, settleSending } from "./play.js";
 import { useTickets } from "./tickets.js";
 import Stage from "./ui/Stage.jsx";
 import Slip from "./ui/Slip.jsx";
@@ -69,6 +69,15 @@ export default function App() {
       clearInterval(hv);
       document.removeEventListener("visibilitychange", poll);
     };
+  }, [mode]);
+
+  // Picks a closed tab or a dropped connection left half-sent: find out what became of them.
+  useEffect(() => {
+    if (mode !== "live") return;
+    const settle = () => settleSending().catch(() => {});
+    settle();
+    addEventListener("online", settle);
+    return () => removeEventListener("online", settle);
   }, [mode]);
 
   // In practice because the node ran no rounds: offer the real thing the moment it is on.
