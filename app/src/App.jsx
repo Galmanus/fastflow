@@ -24,6 +24,16 @@ const PRACTICE = {
 // The whole game, in the order it happens.
 const STEPS = ["Take Up or Down", "The round runs", "Right? You split the pool"];
 
+// The market this browser was last on.
+const CHOICE = "sealed-market";
+const remembered = () => {
+  try {
+    return JSON.parse(localStorage.getItem(CHOICE)) || {};
+  } catch {
+    return {};
+  }
+};
+
 // ?embed=1: the round alone, for a frame inside somebody else's page.
 const EMBED = new URLSearchParams(location.search).get("embed") === "1";
 if (EMBED) document.documentElement.classList.add("embed");
@@ -31,14 +41,17 @@ if (EMBED) document.documentElement.classList.add("embed");
 export default function App() {
   const [mode, setMode] = useState("loading");
   const [markets, setMarkets] = useState(null);
-  const [asset, setAsset] = useState("SOL");
-  const [secs, setSecs] = useState(null); // the round length chosen, null for the engine's own
-  const [engine, setEngine] = useState(null); // what the engine runs: { tiers, assets, default_secs }
+  const [asset, setAsset] = useState(() => remembered().asset || "SOL");
+  const [secs, setSecs] = useState(() => remembered().secs || null); // the round length chosen, null for the engine's own
+  const [engine, setEngine] = useState(null); // what the engine runs: { tiers, assets, default_secs }; null until it has said
+  const [rested, setRested] = useState(null); // the market the choice has rested on, "BTC:10"
   const wallet = useWallet();
   const balance = useBalance(wallet);
   const tickets = useTickets();
   const t = useNow(1000);
-  const want = useRef({ asset: null, secs: null });
+  const want = useRef({ asset: null, secs: null, ask: false });
+  const again = useRef(null); // reads the rounds now
+  const [quick, setQuick] = useState(false);
 
   useEffect(() => {
     boot().then((m) => {
@@ -55,17 +68,19 @@ export default function App() {
     const poll = () => {
       if (document.hidden) return;
       node
-        .markets(want.current.asset, want.current.secs)
+        .markets(want.current.asset, want.current.secs, want.current.ask)
         // Stamped with when they were read, so nothing is concluded from an old answer.
         .then((m) => alive && setMarkets(Array.isArray(m) ? m.map((x) => ({ ...x, seen: now() })) : m))
         .catch(() => {});
     };
     poll();
-    const iv = setInterval(poll, 3000);
+    again.current = poll;
+    // A round of seconds is over before a three-second poll has seen it start.
+    const iv = setInterval(poll, quick ? 1200 : 3000);
     const health = () =>
       node
         .health()
-        .then((h) => alive && setEngine(h.rounds || null))
+        .then((h) => alive && setEngine(h.rounds || {}))
         .catch(() => {});
     health();
     const hv = setInterval(health, 60000);
@@ -78,7 +93,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", poll);
       removeEventListener("sealed-here", poll);
     };
-  }, [mode]);
+  }, [mode, quick]);
 
   // A new visitor's browser wallet and test dollars are made ready at the first touch, so the
   // first position takes a second or two instead of waiting on the setup.
@@ -112,12 +127,26 @@ export default function App() {
   const a = assets.includes(asset) ? asset : assets[0] || "SOL";
   const tiers = (engine?.tiers?.length ? engine.tiers : [...new Set(listed.map((m) => Number(m.round_secs)))]).slice().sort((x, y) => x - y);
   const len = tiers.includes(secs) ? secs : tiers.includes(engine?.default_secs) ? engine.default_secs : tiers[0] || null;
-  // The market asked of the engine is the one on screen. An engine without tiers ignores it.
-  want.current = { asset: engine?.tiers?.length ? a : null, secs: engine?.tiers?.length ? len : null };
-  const choose = (pick) => {
-    pick();
-    setTimeout(() => dispatchEvent(new Event("sealed-here")), 0); // ask for the new market at once
-  };
+  // The market asked of the engine is the one on screen, once the choice has rested there:
+  // every market asked for is opened and seeded on Solana, so flicking through the tabs asks
+  // for none. An engine without tiers runs one market and is simply asked.
+  const tiered = !!engine?.tiers?.length;
+  want.current = { asset: tiered ? a : null, secs: tiered ? len : null, ask: mode !== "live" || (!!engine && (!tiered || rested === `${a}:${len}`)) };
+  useEffect(() => {
+    if (!tiered || !len) return;
+    const id = setTimeout(
+      () => {
+        setRested(`${a}:${len}`);
+        try {
+          localStorage.setItem(CHOICE, JSON.stringify({ asset: a, secs: len }));
+        } catch {}
+        setTimeout(() => again.current?.(), 0);
+      },
+      rested ? 900 : 0,
+    );
+    return () => clearTimeout(id);
+  }, [tiered, a, len]);
+  useEffect(() => setQuick(!!len && len < 60), [len]);
   const rounds = useMemo(() => view(markets, a, t, len), [markets, a, t, len]);
   const { playing, next, finishing, past } = rounds;
   const length = span(len || (playing || next || past[0])?.round_secs || 300);
@@ -178,10 +207,11 @@ export default function App() {
             <Stage
               asset={a}
               assets={assets}
-              onAsset={(x) => choose(() => setAsset(x))}
+              onAsset={setAsset}
               tiers={tiers}
               secs={len}
-              onSecs={(x) => choose(() => setSecs(x))}
+              quick={quick}
+              onSecs={setSecs}
               rounds={rounds}
               idle={idle}
             />

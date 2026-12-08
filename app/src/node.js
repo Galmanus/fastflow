@@ -69,8 +69,9 @@ const real = {
   },
   // `active=1` is what asks the engine to keep opening rounds: only while somebody is here.
   // With an asset and a round length, it asks for that market alone.
-  markets: (asset, secs) =>
-    call("GET", `/api/markets${isActive() ? `?active=1${asset ? `&asset=${asset}` : ""}${secs ? `&secs=${secs}` : ""}` : ""}`),
+  // `ask` false reads the rounds without asking for any.
+  markets: (asset, secs, ask = true) =>
+    call("GET", `/api/markets${ask && isActive() ? `?active=1${asset ? `&asset=${asset}` : ""}${secs ? `&secs=${secs}` : ""}` : ""}`),
   tickets: (market) => call("GET", `/api/market/${market}/tickets`),
   price: (asset = "SOL") => call("GET", `/api/price?asset=${asset}`),
   history: (asset, from, to) => call("GET", `/api/price/history?asset=${asset}&from=${from}&to=${to}`),

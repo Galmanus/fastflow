@@ -102,16 +102,34 @@ discover();
 const usable = (w) =>
   w?.features?.["standard:connect"] && w.features["solana:signTransaction"] && (w.chains || []).some((c) => c.startsWith("solana:"));
 
+// Solflare's extension refuses to sign anything for a site it has not reviewed ("Scam site
+// detected", seen on this site on 8 Dec 2026) and gives the person no way past it. Until it
+// lets the site through it is not offered: a wallet that cannot sign is not a way in.
+const refuses = (w) => /solflare/i.test(w.name);
+
 function pick() {
-  const ws = found.filter(usable);
-  return ws.find((w) => /solflare/i.test(w.name)) || ws.find((w) => /phantom/i.test(w.name)) || ws[0] || null;
+  const ws = found.filter(usable).filter((w) => !refuses(w));
+  return ws.find((w) => /phantom/i.test(w.name)) || ws[0] || null;
 }
 
-/** Connects Solflare (or Phantom). Returns null after sending the person to install one. */
-export async function connectOwn({ silent = false } = {}) {
+/** What this browser has: a wallet that can be connected, and one that refuses this site. */
+export const ownWallets = () => ({ usable: !!pick(), refused: found.filter(usable).some(refuses) });
+
+// The browser wallet, if this browser has one, becomes the wallet in use.
+function fallBack() {
+  const p = read(PLAY);
+  if (p) localStorage.setItem(KEY, JSON.stringify(asPlay(p)));
+  else localStorage.removeItem(KEY);
+  announce();
+}
+
+/** Connects the person's own wallet. Returns null when this browser has none that can sign here. */
+export async function connectOwn() {
+  const silent = arguments[0]?.silent === true;
   const w = pick();
   if (!w) {
-    if (!silent) window.open("https://solflare.com/download", "_blank", "noopener");
+    // A wallet remembered from an earlier visit that is no longer offered.
+    if (read(KEY)?.kind === "own") fallBack();
     return null;
   }
   const r = await w.features["standard:connect"].connect(silent ? { silent: true } : undefined);
@@ -130,10 +148,7 @@ export function disconnectOwn() {
     active?.wallet.features["standard:disconnect"]?.disconnect();
   } catch {}
   active = null;
-  const p = read(PLAY);
-  if (p) localStorage.setItem(KEY, JSON.stringify(asPlay(p)));
-  else localStorage.removeItem(KEY);
-  announce();
+  fallBack();
 }
 
 // A wallet remembered from the last visit reconnects quietly once it shows up.

@@ -12,7 +12,7 @@ import { Up, Down } from "./icons.jsx";
 const STAMP_SECS = 9;
 
 // The oracle's own price readings for this asset: the last quarter hour, then each new one.
-function useReadings(asset) {
+function useReadings(asset, quick) {
   const [pts, setPts] = useState([]);
   useEffect(() => {
     let alive = true;
@@ -35,21 +35,21 @@ function useReadings(asset) {
         .then((p) => merge([[p.ts, p.usd]]))
         .catch(() => {});
     tick();
-    const iv = setInterval(tick, 4000);
+    const iv = setInterval(tick, quick ? 1000 : 4000);
     return () => {
       alive = false;
       clearInterval(iv);
     };
-  }, [asset]);
+  }, [asset, quick]);
   return pts;
 }
 
 // The round being played, as a playing field: the start price is the line across the
 // middle, Up owns the top half and Down the bottom, and the ball is the price.
-export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs, rounds, idle }) {
+export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs, quick, rounds, idle }) {
   const { playing, finishing, next, past } = rounds;
   const t = useNow(200);
-  const readings = useReadings(asset);
+  const readings = useReadings(asset, quick);
   const tickets = useTickets();
 
   // A round that just got its result stays on stage for a moment, stamped.
@@ -73,11 +73,17 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
   const r = stamped || finishing || playing;
   const latest = readings.length ? readings[readings.length - 1][1] : null;
 
+  // A round settled on one-second candles starts at the candle of its lock second. The
+  // feed shows that candle a moment before the oracle has written the start down, and it
+  // is the same number, so the line is drawn from it meanwhile.
+  const early = r && r.price_open == null && r.source === "binance-1s" ? (readings.find(([ts]) => ts === r.lock_ts)?.[1] ?? null) : null;
+  const start = r ? (r.price_open ?? early) : null;
+
   let g = null;
-  if (r && r.price_open != null) {
+  if (r && start != null) {
     const L = r.lock_ts;
     const E = r.end_ts;
-    const open = r.price_open;
+    const open = start;
     const from = r.open_obs_ts ?? L;
     const stop = r.close_obs_ts ?? E;
     const closed = r.price_close != null;
@@ -141,7 +147,7 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
   if (!r) note = next ? `The ${past.length ? "next" : "first"} round starts in ${clock(next.lock_ts - t)}.` : idle || "No round is running right now.";
   else if (!stamped && calledOff(r, t)) note = "No price arrived in time, so this round is called off. Every position in it is refunded.";
   else if (!stamped && finishing) note = "Time. Reading the final price.";
-  else if (!stamped && r.price_open == null) note = "The round has started. Reading the starting price.";
+  else if (!stamped && start == null) note = "The round has started. Reading the starting price.";
 
   return (
     <section className={`stage stage--${side}${tense ? " stage--tense" : ""}`} aria-label={`${asset} round running`}>

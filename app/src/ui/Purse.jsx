@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { money, short, addr } from "../market.js";
-import { connectOwn, disconnectOwn, playWallet } from "../wallet.js";
+import { connectOwn, disconnectOwn, ownWallets, playWallet } from "../wallet.js";
 import { soundOn, setSound, wake } from "../sfx.js";
 import { Sound } from "./icons.jsx";
 
@@ -37,6 +37,7 @@ export default function Purse({ wallet, balance, live }) {
   const [open, setOpen] = useState(false);
   const [sound, setS] = useState(soundOn);
   const [gain, setGain] = useState(null);
+  const [say, setSay] = useState(null);
   // Not read yet is not zero: nothing is shown until the chain (or this device's memory) says.
   const units = !wallet || !balance ? null : balance.exists ? balance.balance : 0;
   const shown = useCount(units);
@@ -84,11 +85,7 @@ export default function Purse({ wallet, balance, live }) {
             </span>
           ) : null}
         </button>
-      ) : (
-        <button className="connect" onClick={() => connectOwn().catch(() => {})}>
-          Connect Solflare
-        </button>
-      )}
+      ) : null}
       {open && wallet && (
         <div className="purse__menu">
           <p>
@@ -96,6 +93,7 @@ export default function Purse({ wallet, balance, live }) {
               ? "Your wallet lives in this browser. It holds test dollars on Solana's test network, nothing of value."
               : `${wallet.name} is connected. Positions are opened from its test dollars on Solana's test network.`}
           </p>
+          {say && <p>{say}</p>}
           {live && balance?.exists && (
             <a href={addr(balance.token_account)} target="_blank" rel="noreferrer">
               See the balance on Solana
@@ -103,9 +101,14 @@ export default function Purse({ wallet, balance, live }) {
           )}
           {wallet.kind === "play" ? (
             <button
-              onClick={() => {
-                setOpen(false);
-                connectOwn().catch(() => {});
+              onClick={async () => {
+                const own = await connectOwn().catch(() => null);
+                if (own) return setOpen(false);
+                setSay(
+                  ownWallets().refused
+                    ? "Solflare blocks every transaction from a site it has not reviewed yet, this one included, so it cannot be used here for now. Your browser wallet works."
+                    : "No other Solana wallet was found in this browser.",
+                );
               }}
             >
               Use my own wallet instead
