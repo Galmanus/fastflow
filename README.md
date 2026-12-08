@@ -235,8 +235,8 @@ What fastflow protects, from whom, and where it stops. Written on 8 Dec 2026 fro
 | Redirected payout | Claim a winner's share to another account | The program verifies the trader's Falcon signature over market, commitment and destination | Holds |
 | Double claim, overdrawn pool | Take more than a share | Claims mark the ticket; shares are bounded by the pot | Holds |
 | Caller spending another wallet's test dollars | Open orders paid by someone else | The order route takes the paying wallet by address | **Open**: orders must be signed by the paying wallet before real money |
-| Caller replacing a payout note | Make a winner miss the reveal window | The note is written once per ticket only while it waits | **Open**: needs a per-ticket secret |
-| Request flood | Drain the relayer's SOL or delay the oracle | Wallet setups are rate-limited per address and per hour | **Partly open**: no cap per route |
+| Caller replacing a payout note | Make a winner miss the reveal window | Nothing yet: the node accepts a new note for a ticket while it waits | **Open**: needs a per-ticket secret, written once |
+| Request flood | Drain the relayer's SOL or delay the oracle | New wallet setups are capped per hour and per client IP | **Partly open**: no cap per route |
 | Phishing link naming another node | Make the page sign through a hostile server | The public site ignores a node address in the link | Fixed 8 Dec 2026 |
 
 **Trust it still rests on**
