@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
 import { now, useNow } from "../clock.js";
 import { load, upsert, useTickets } from "../tickets.js";
-import { money, times, paid, closed, onChain, tx, clock, calledOff } from "../market.js";
+import { money, times, paid, settled, closed, onChain, tx, clock, calledOff } from "../market.js";
 import { sfx, buzz } from "../sfx.js";
 import { share } from "../share.js";
 
@@ -25,16 +25,20 @@ function streak() {
   return n;
 }
 
-// An amount that counts up to its value: the payout, arriving.
+// An amount that counts up to its value: the payout, arriving. A later payout of the same
+// order counts on from where the sum stood.
 function Count({ to }) {
   const [v, setV] = useState(0);
+  const at = useRef(0);
   useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return setV(to);
+    const from = at.current;
+    const land = (x) => setV((at.current = x));
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return land(to);
     const t0 = performance.now();
     let raf;
     const step = (ms) => {
       const k = Math.min(1, (ms - t0) / 900);
-      setV(to * (1 - (1 - k) ** 3));
+      land(from + (to - from) * (1 - (1 - k) ** 3));
       if (k < 1) raf = requestAnimationFrame(step);
     };
     raf = requestAnimationFrame(step);
@@ -155,21 +159,26 @@ export default function Moments({ markets }) {
             </svg>
           </button>
         );
-        if (c.kind === "paid")
+        if (c.kind === "paid") {
+          // every position of the order in this round, added up: an order of five is paid in five transactions
+          const s = m ? settled(m, tickets.filter((x) => x.market === c.market && x.state !== "sending"), t) : null;
+          const sum = s?.arrived || c.share;
+          const net = s ? `${s.net < 0 ? "−" : "+"}$${money(Math.abs(s.net))} net on $${money(s.cost)} in, ${times(s.x)} a position.` : "";
+          const where = !s || s.won === 1 ? "It is in your wallet." : s.paid < s.won ? `${s.paid} of your ${s.won} positions are in your wallet, the rest are landing.` : `All ${s.won} positions are in your wallet.`;
           return (
             <div key={c.id} className="moment moment--paid">
               {close}
               <p className="moment__big">
-                {c.share ? (
+                {sum ? (
                   <span>
-                    +$<Count to={c.share} />
+                    Paid $<Count to={sum} />
                   </span>
                 ) : (
                   "Paid"
                 )}
               </p>
               <p>
-                It is in your wallet{c.x ? `, ${times(c.x)} your position` : ""}.{" "}
+                {where} {net}{" "}
                 {onChain(c.claim_tx) && (
                   <a href={tx(c.claim_tx)} target="_blank" rel="noreferrer">
                     See the payout on Solana
@@ -179,6 +188,7 @@ export default function Moments({ markets }) {
               <Share x={c.x} />
             </div>
           );
+        }
         if (c.kind === "off" || c.kind === "refunded")
           return (
             <div key={c.id} className="moment moment--off">

@@ -1,266 +1,320 @@
-# Vineland
+# fastflow
 
-> **On this branch: Fast Flow**, built for the Solana Foundation Perps and Prediction Markets hackathon (December 2026). A prediction exchange of
-> sealed up-or-down markets where nobody can read your side before the round ends, running on this layer. Start with
-> [SEALED.md](SEALED.md), or trade it at https://vineland-sealed.vercel.app.
+**The ten-second market.**
 
-### The post-quantum privacy layer for stablecoin payments on Solana, for businesses and AI agents.
+fastflow is an instant prediction exchange on Solana devnet. Buy (long) or sell (short) where BTC, ETH or SOL closes in the next
+10 seconds, 1 minute, 5 minutes or 1 hour. Every order is sealed on Solana until its round settles (a sealed parimutuel pool), so
+nobody can copy it or trade against it, and the correct side is paid automatically. Every result and payout is signed with Falcon
+(FN-DSA-512, post-quantum) and verified by the Solana program. The money is test dollars on devnet: free, and worth nothing
+outside the site.
 
-**The payment is public. The payer isn't.**
+**The problem.** In a short market on a public chain every trade is a signal the moment it lands. We pointed a copy bot at a
+trader in an open market on devnet: it read the trader's side from the transaction and copied it 3.1 s later. Pointed at a sealed
+market, the same bot found 0 signals of a side and did not trade.
 
-`IslandHack V5` · `Solana devnet: live` · `post-quantum` · `no committee` · `for businesses and AI agents` · `MIT`
+**What is new.** Built for the Solana Foundation Perps and Prediction Markets hackathon. Everything from commit `d9ce602`
+(7 Dec 2026) onwards is hackathon work: the market program, the rounds oracle, the engine's HTTP API, the collector, the trader's
+Falcon key in the browser and the site. It stands on the Vineland privacy layer, built before.
 
----
+- Live, with the market running in the page: https://vineland-sealed.vercel.app
+- The market: https://vineland-sealed.vercel.app/app (Solana devnet, test dollars, no wallet needed)
+- For builders, the market inside another page: https://vineland-sealed.vercel.app/build
+- Program on devnet: [`BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N`](https://explorer.solana.com/address/BDpEgaKtmgnY6DssheM27BRQU2wi6LyoYhhLt8rVk38N?cluster=devnet)
+- Demo video: VIDEO_LINK
 
-Stablecoins made dollars programmable. They also made every payment public. On a public ledger, a company that pays its suppliers in USDC publishes its supplier list, its volumes, its payroll and its treasury moves to anyone with an explorer. For a business, that is not transparency. It is operational data, and it is the reason serious money stays off public rails.
+![The fastflow landing page with the live market running in it](docs/media/landing.png)
 
-Vineland is a privacy layer a business, or an AI agent's operator, puts in front of its payouts. It removes exactly one thing from the public record: **the link between who paid and who got paid.** Everything an auditor needs stays on chain: who was allowed in, how much moved, and when.
+## The problem, measured
 
-- **Approved at the door.** An operator allowlists wallets after KYC. Nobody else can enter.
-- **Private on the way out.** A note leaves the vault to a brand-new wallet, submitted by a relayer. The depositor never signs the payout, and nothing on chain says which approved depositor it came from.
-- **Post-quantum, because a ledger is forever.** Everything that authorizes a payout and links it to a deposit is a hash: the commitment, the nullifier, the on-chain tree, and a riverrun Circle-STARK. No elliptic curves, no trusted setup. Payments recorded today stay private even against a future quantum computer.
-- **Verified by the chain, not by a committee.** The proofs are **verified on Solana itself**, staged across transactions, and the membership root is computed on chain from the deposits. No signer can approve a payout.
-- **For businesses and AI agents.** Any approved wallet, a company's or an agent's, pays through the same relayer HTTP API and CLI. An agent's payments stop revealing who it works for and which services it buys.
-- **A public way out.** A depositor can reclaim their full note publicly, with no fee, by revealing the note's secret. Nobody's signature is needed and the refund can only go to the depositor. A note leaves exactly once, privately or publicly, never both.
+In a short market on a public chain every trade is a signal the moment it lands. A copy bot mirrors a good trader seconds later, and
+whoever trades last reads the pool first.
 
----
+We measured it. On devnet, 7 Dec 2026, we pointed a copy bot at a large trader in an open market. It read the trader's side from the
+transaction 3.9 s after it landed and copied it 3.1 s later
+([the trade](https://explorer.solana.com/tx/4UGPefE41oqQvbHtRpdoYv5wf2REent2CZsaEo9Gc1xPTXcdp3on9oHczUFUYyvHjmKjjpzzjKrz8RZjko2zkkEf?cluster=devnet),
+[the copy](https://explorer.solana.com/tx/F6raa2UFpK757qGZW7n41PfJdPwex1iH8JbuspxBkEKQRRUTnnWpnM658jmPBu7hAqMDZdR7W9BiAWVFsJmWo1i?cluster=devnet)).
+Pointed at a sealed market, the same bot found 0 signals of a side and did not trade. One run, not a statistic: the record is in
+[`docs/copycat-live-2026-12-07.json`](docs/copycat-live-2026-12-07.json) and the bot is `bot/copycat.mjs`.
 
-## Evaluate it in 60 seconds
+Who it is for: people who trade short markets and are tired of being the signal, and the communities, wallets and trading apps that
+want to offer a pool their own users can trust.
 
-| what to check | where |
-|---|---|
-| The program: allowlist, vault, on-chain tree, verified withdrawal, exit, fee | [`programs/vineland-pool/src/lib.rs`](programs/vineland-pool/src/lib.rs) |
-| 9 program tests, each refusal asserting its exact error code | [`programs/vineland-pool/tests/pool.rs`](programs/vineland-pool/tests/pool.rs) |
-| End to end, nothing mocked: real notes, on-chain tree, real proofs verified by the verifier program, payout | [`client/tests/committee_free.rs`](client/tests/committee_free.rs) |
-| The whole flow **on Solana devnet**, 239 transactions, every refusal named, each signature linked | [`docs/DEVNET_RUN_COMMITTEE_FREE.md`](docs/DEVNET_RUN_COMMITTEE_FREE.md) |
-| The private payout itself: one signer (the relayer), one program, clean wallet `0 -> 980,300` | [explorer (devnet)](https://explorer.solana.com/tx/Sg7NfZ2zgYiApPmxko1HRnRQmv6CmWGG6RACVjQPcg8yZ9wYRzeeDgmDqLEmqHrKq2uwQ14L3YhHawryJ59t9Cw?cluster=devnet) |
-| The on-chain verification finishing: both proofs verified, buffer marked settleable | [FINALIZE (devnet)](https://explorer.solana.com/tx/2h6eEf5sEfkqXvdgVmG9m87o7uoRYmT77qmt76kyZeTun7BH2RvAdYSLevKHk1q9jRrXRyn4stCMgSR79yEHdzhp?cluster=devnet) |
-| The dashboard a company signs into (Privy email login, embedded Solana wallet) and the same JSON API for AI agents | [`dashboard/`](dashboard), [`client/src/bin/vineland-node.rs`](client/src/bin/vineland-node.rs) |
-| A relayer service and a user CLI, run together on a local validator | [`client/src/bin/relayer.rs`](client/src/bin/relayer.rs), [`client/src/bin/vineland.rs`](client/src/bin/vineland.rs), [`client/scripts/local_e2e.sh`](client/scripts/local_e2e.sh) |
-| The pitch deck, 10 slides | [`docs/vineland-deck.pdf`](docs/vineland-deck.pdf) |
+## What it does
 
----
+1. **The book locks before the round starts.** There is no last second, so speed is worth nothing.
+2. **Every position is sealed.** Solana records a 32-byte commitment and the payment, never the side. The side is locked in time
+   with the drand network until the round ends. The operator cannot read it early either.
+3. **The pool settles to the correct side, paid on its own.** The trader leaves a time-locked note. After the round a collector opens it,
+   reveals the paid position and claims straight to the trader's wallet. There is no claim button, and an expired position is never
+   opened.
 
-## What you see on the explorer
+What a trader sees:
+
+- **A market selector**: SOL, BTC or ETH, by 10 s, 1 min, 5 min or 1 h. A market is opened on Solana when someone asks for it and
+  stops being opened when nobody is watching.
+- **An order ticket**: type an amount, tap Buy or Sell, and the ticket says what the correct side gets back as the book stands. A
+  position is $100 and one order takes up to ten, so an order is $100 to $1,000. The pool is split evenly between the positions on
+  the correct side and nobody can count them in advance, so the ticket shows the honest range, not a price.
+- **A sealed book**: every position of the next round as Solana holds it, a seal and what it cost, each one a link to its
+  transaction. A side shows only on your own lines, read from your own device.
+- **Money on screen the whole way**: while a round runs, a tag on the price says what your positions are worth, net, if it closed
+  now. The result says the net amount and how many of the other positions you beat, and the settled strip carries your P&L.
+- **A drawn guide**: how a market works in four pictures, and what the correct side is paid in three worked cases (4 positions and
+  2 correct pay 2.00x; 10 and 2 pay 5.00x; 10 and 8 pay 1.25x), computed from the position's cost.
+- **An invite that goes anywhere**: a QR code, WhatsApp, Telegram, X, email, SMS, the phone's own share sheet or the plain link. The
+  link names its market (`/app?m=BTC-10`) and opens it on any phone, with no wallet and no sign-up.
+- **One tap to start**: the page makes a wallet in the browser at the first tap and the relayer pays the fees, so a newcomer needs
+  no SOL, no extension and no sign-up.
+
+![A round running with a sealed position](docs/media/market.png)
+
+## One real round, on chain
+
+Devnet, 8 Dec 2026, market [`5Y2gzcj7…`](https://explorer.solana.com/address/5Y2gzcj7W7fnnu5ZE5pTf5xpm6gY1KY65xnw8RSP4uCG?cluster=devnet),
+"Will BTC/USD be higher at 14:24:10 UTC than at 14:24:00 UTC on Dec 8, 2026?": a 10-second round. Two browsers with fresh wallets
+took opposite sides.
+
+| Step | What happened | Transaction |
+|---|---|---|
+| Maker seeds | One position on each side, sealed | [`5jQsXV8h…`](https://explorer.solana.com/tx/5jQsXV8hHMm4n3M5YmEtE5j7MbqLEVnr6Q1qbpmvvWA8r7qMs4YWoBMdxKQHaAFvehkwqjFCL7yXtHC85ZNwkL69?cluster=devnet) |
+| A trader buys (long) | One transaction, side not on chain | [`5VbdgepD…`](https://explorer.solana.com/tx/5VbdgepdB8QU59nf7ixBKcPdqPDT4ufVGR4Hr5xZkfWGC1CsCSATAPuzXiSGJEogUTZ6dP3ZuiaXLiAtx6cK6q4C?cluster=devnet) |
+| A trader sells (short) | One transaction, side not on chain | [`NkdfoPS4…`](https://explorer.solana.com/tx/NkdfoPS4gZ2Te5PG1u2DvEy2JAfE3PiR7pFgTK6i3E2Me1UEvNTbiEsvCatgAMb3EuML8vaoU1Y4iBj4GkDVUEC?cluster=devnet) |
+| Start | $47,500.01: the close of the one-second candle that opened at the lock second, read 2 s after it | read by the oracle |
+| Result | Finish $47,518.53, read 1 s after the end. Closed higher, signed with Falcon and checked by the program | [`4AoQfwSC…`](https://explorer.solana.com/tx/4AoQfwSCPE18fCDRcMAM7kQy3x4Cq3rUnCfF5vVYKkPYXqoE2eYFcLwLPJ7BgSATQSmkLTTiuCrXwQCR3gm8ftvs?cluster=devnet) |
+| Reveal | The collector opens the long's note 10 s after the end | [`4PF8rYwY…`](https://explorer.solana.com/tx/4PF8rYwYCwsNDhiK7AXdskPXgi7zKhrquHP3cB3VW5fkUFgEL2tBrGaRKn591Czrhbkm6cdmxrw5V3mfEF4RcPmW?cluster=devnet) |
+| Payout | $1.96 to the long's wallet, 2.00x the position, 55 s after the end, with nobody clicking anything | [`3ucYSojt…`](https://explorer.solana.com/tx/3ucYSojtFBd3QoM1J5gAve8jJ4CowS5Ft3AmkvuiDU5EwRW6KasrY39C7Qg5NRtmadBq9NfxjKarpe8DxjgPoyKY?cluster=devnet) |
+
+The short position and the maker's short seed were never opened: on chain they are still two sealed commitments.
+
+This round ran on the first pool, whose position was $0.98, which is why 2.00x the position is $1.96. Markets opened since
+8 Dec 2026 use a $100 position (see the limits below).
+
+## How a round works
+
+A position reaches Solana as a commitment:
 
 ```
- ENTRY: public, attributable                        EXIT: public, unlinked
-
- approved wallet --deposit 1 note--> [ vault ] --payout--> brand-new wallet
-                                         |       signed by a relayer only,
-                                         |       authorized by a STARK the chain verified
-                                         +-----> treasury (1.97%)
+C = sha256("vsm-ticket-v2" ‖ market ‖ side ‖ salt ‖ sha256(falcon_public_key))
 ```
 
-| anyone can see | nobody can see |
-|---|---|
-| which approved wallets deposited, and when | which deposit a payout came from |
-| every amount (every note is the same size) | the depositor's secret |
-| every payout, its recipient and its time | whether two payouts trace to the same depositor |
-| the membership root and every spent nullifier | the link between a deposit and its nullifier |
+1. A page says which market it is showing (an asset and a round length). While someone is on it, the oracle keeps that market's
+   next rounds open: each is created with its lock time `L` and its end time `E`, and seeded with one position on each side. With
+   nobody watching, no round is opened.
+2. A trader's browser draws a salt, computes `C` and sends only `C` and the paying wallet. The program escrows the stake under `C`.
+3. The browser encrypts the payout instructions (side, salt, a Falcon signature over the destination) to the drand round at `E` and
+   leaves them with the node. Nobody can open them before `E`.
+4. At `L` the market stops taking positions. Longs are paid if the finish is above the start; level settles as lower, and shorts are paid.
+   - Rounds under five minutes settle on Binance one-second candles: the start is the close of the candle that opens at second
+     `L`, the finish the close of the one that opens at second `E`. A level finish walks forward a second at a time, ten at most.
+     A candle counts only if it is read within 30 seconds.
+   - Longer rounds settle on CoinGecko: the first price it publishes at or after `L`, and the first at or after `E`, each dated
+     within 90 seconds of its moment.
+   - If the source gives no such price, nothing stands in for it and the round is called off and refunded.
+5. The oracle signs the outcome with its Falcon key. The program verifies that signature before it accepts the result.
+6. The collector opens the notes that are now readable, reveals the positions on the correct side and claims each share to its owner. The
+   program checks the trader's Falcon signature over the destination, so a copied signature cannot redirect a payout.
+7. After the reveal window the leftovers are swept. A market that is never resolved can be refunded by each trader.
 
-### Where it sits
-
-| approach | who can use it | amounts | who paid whom | trusted setup |
-|---|---|---|---|---|
-| plain SPL transfer | anyone | public | public | none |
-| confidential balances | anyone | hidden | public | none (classical ElGamal) |
-| open privacy pools | anyone | hidden or fixed | hidden | often a ceremony |
-| **Vineland** | **approved wallets only** | **public, fixed note** | **hidden among approved depositors** | **none (hash-only STARKs)** |
-
-Compliance happens at the entry, not by surveilling the exit. That is the design choice that makes private payments usable by businesses that answer to regulators.
-
----
-
-## Use it: the dashboard
-
-**Live: [vineland.app/app](https://vineland.app/app/)** (Solana devnet, test dollars). Sign in with email and pay a supplier privately.
-
-`vineland-node` runs on the payer's own machine and serves the dashboard at `http://localhost:8790`. It keeps the notes (each secret is the money) in files only that user can read, proves on that machine, and sends the relayer nothing but a recipient-bound proof.
-
-- **A company** signs in with email through Privy and gets an embedded Solana wallet. The operator approves that wallet (KYC at the door), the wallet signs its deposits in the browser, and paying a supplier is a form: recipient, reference, Pay privately. The dashboard shows the proof being made locally, then Solana verifying it, then the payout with its explorer link. Every payout leaves a receipt only the company holds, exportable as CSV for its auditor.
-- **An AI agent** runs the same node with its own approved wallet (`VINELAND_KEYPAIR`) and calls the same API with the bearer token the node prints: `POST /api/pay {"to": ..., "notes": 1, "reference": ...}`, then polls `GET /api/jobs/<id>`.
-- **Hosted or local.** At vineland.app the node runs behind nginx: each Privy session token (ES256) is verified against Privy's published keys and every user sees and spends only their own notes. In this hosted devnet demo the notes and proofs live on Vineland's server; the open-source node keeps them on the user's own machine, and in-browser proving is next.
-- **Local only by construction:** the node binds 127.0.0.1, every API call needs the token, the Host header must be the node (no DNS rebinding) and a POST must come from its own origin (no cross-site requests). It refuses mainnet.
-
-```bash
-cd client && cargo build --release --bins
-target/release/vineland-node setup            # a demo pool on devnet: operator, test dollar, two seed notes
-RELAYER_KEYPAIR=~/.vineland/devnet/relayer.json target/release/relayer &
-cd ../dashboard && bun install && VITE_PRIVY_APP_ID=<your Privy app id> bunx vite build
-cd ../client && target/release/vineland-node  # http://localhost:8790
-```
-
-On devnet a private payment takes about ten minutes today (about 213 transactions to verify the proof on chain); the dashboard and the relayer report each step.
-
----
-
-## Demo: committee-free, on Solana devnet
-
-`client/src/bin/devnet_committee_free.rs` runs the whole lifecycle against the two deployed programs, with distinct keys for every role: an operator, three approved members, a relayer, and a clean wallet that nobody ever funds. There is no committee key anywhere in the run. Recorded in [`docs/DEVNET_RUN_COMMITTEE_FREE.md`](docs/DEVNET_RUN_COMMITTEE_FREE.md):
-
-| step | result |
-|---|---|
-| a key that was never approved tries to deposit | **refused** `0xbc4` (no allowlist entry) |
-| three approved members each deposit one 1,000,000-unit note | settled |
-| leaf 1 folded into the tree before leaf 0 | **refused** `0x1774` (`OutOfOrder`) |
-| each deposit folded into the on-chain Poseidon2-M31 tree (3 transactions per leaf) | settled; the program's root equals the client's |
-| member 0 proves membership **on their own machine**, bound to the clean wallet's token account | 4,986 ms; binding 109,377 B + membership 84,257 B |
-| the verifier program checks both proofs on chain | 213 transactions in 618 s |
-| a withdrawal one step before the verifier finished | **refused** `0x1771` (`ProofNotVerified`) |
-| the relayer names its own account as recipient | **refused** `0x1772` (`ProofMismatch`: the proofs are bound to the clean wallet) |
-| the relayer pays the never-funded clean wallet | **980,300 received** (1,000,000 note, 1.97% fee) ([explorer](https://explorer.solana.com/tx/Sg7NfZ2zgYiApPmxko1HRnRQmv6CmWGG6RACVjQPcg8yZ9wYRzeeDgmDqLEmqHrKq2uwQ14L3YhHawryJ59t9Cw?cluster=devnet)) |
-| the same withdrawal replayed | **refused** `0x0` (nullifier already spent) |
-| the withdrawn note also tries to exit | **refused** `0x0` (same nullifier) |
-| member 2's note exited with member 1's secret | **refused** `0x1778` (`SecretMismatch`) |
-| member 2 exits publicly by revealing its secret | full note refunded, no fee ([explorer](https://explorer.solana.com/tx/3QYDhzkquiENDEWeN47YfLdx7CWfjuLuj8RHsmb6LBsbQoeok8sSwpSfm2WhNrgAkuCgCfjvgJGxEHZ4gEojb74B?cluster=devnet)) |
-| the relayer closes the verifier buffer | its rent comes back |
-
-Read back from the devnet RPC, the payout transaction has one signer, the relayer, invokes one program, the pool (no signature precompile, no committee), uses 25,836 CU, and moves exactly: vault `3,000,000 -> 2,000,000`, clean wallet `0 -> 980,300`, treasury `0 -> 19,700`.
-
-The committee version this replaces is still deployed at `AsQwEN7XiUPW2MGHEbEkh8UCKixwpSBfE1KKt5QVgYgx`, with its own devnet run in [`docs/DEVNET_RUN.md`](docs/DEVNET_RUN.md).
-
----
-
-## How it works
+The life of one order:
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant Op as Operator (KYC)
-    participant D as Approved depositor
-    participant P as vineland-pool
-    participant X as riverrun M31 verifier
-    participant R as Relayer
-    participant W as Clean wallet
-    Op->>P: allow(depositor)
-    D->>P: deposit(commitment) and one fixed note into the vault
-    R->>P: insert: fold the leaf into the on-chain tree (anyone can)
-    Note over D: proves membership locally with riverrun,<br/>bound to W's token account<br/>(the secret never leaves the device)
-    D->>R: proof bundle (no secret inside)
-    R->>X: upload the proofs into a buffer, then every<br/>verification stage, each under 1.4M CU
-    X-->>X: FINALIZE: both proofs verified, buffer settleable
-    R->>W: opens the clean wallet's token account
-    R->>P: withdraw(nullifier), signed by the relayer only
-    Note over P: buffer owned by the verifier, settleable,<br/>action, round, root, nullifier, recipient all this pool's
-    P->>W: note minus 1.97%
+    participant B as Browser
+    participant N as Relayer node
+    participant P as Solana program
+    participant D as drand
+    participant O as Oracle
+    participant C as Collector
+
+    B->>N: Shows a market, an asset and a round length
+    O->>P: Create the round with its times L and E
+    O->>P: Seed one sealed position on each side
+    Note over B: Draw a salt and compute C
+    B->>N: C and the paying wallet
+    N->>P: One transaction, stake escrowed under C
+    B->>N: Payout note, time-locked to the drand round at E
+    Note over P: At L the round stops taking positions
+    Note over O: Read the start price at L and the finish price at E
+    O->>P: Outcome signed with Falcon
+    P->>P: Verify the oracle signature
+    D->>C: The round at E is out, notes can be opened
+    N->>C: Notes left by traders
+    C->>P: Reveal the positions on the correct side
+    C->>P: Claim each share for its owner
+    P->>P: Verify the trader Falcon signature over the destination
+    P->>B: Share paid to the trader wallet
+    Note over P: After the reveal window the leftovers are swept
 ```
 
-**A note** is one secret. Its commitment is `Poseidon2(secret ‖ action)` and its nullifier `Poseidon2(secret ‖ round)`, over the Mersenne-31 field. `action` and `round` are derived on chain from the pool's address, so nobody chooses them. One note, one nullifier, forever.
+## Why Solana
 
-**The deposit tree** is riverrun's depth-127 sparse Merkle tree over the commitments, **folded on chain**: one level is one Poseidon2-M31 compression (about 21k CU), so a leaf takes three `insert` transactions. The program keeps the last 16 roots; a withdrawal must name one of them. Nobody publishes a root.
+- **A position is one transaction** and the trader holds no SOL. The relayer pays for it: 610,125 lamports, rent and fee together.
+  Seven taps measured on 8 Dec 2026 with a browser against the live node took between 2.3 s and 6.1 s from the tap to "sealed".
+- **A ten-second market is a real market.** It is created, seeded, locked, settled and paid on chain like any other. That takes
+  blocks this fast and fees this small.
+- **The program checks a Falcon signature itself.** A payout authorized with FN-DSA-512 costs 620,005 compute units, inside one
+  transaction. The signature is 666 bytes and the public key 897.
+- **A market is cheap enough to open on demand.** One round costs the exchange 3,050,325 lamports in rent and fees (operator
+  1,810,075, relayer 1,240,250, measured on devnet). Markets are opened only while someone is watching them.
+- **The whole STARK is checked on chain** when a position is paid through the privacy layer: 213 transactions, 12 minutes in our
+  run. That is why short rounds use Falcon alone.
 
-**A withdrawal** is a pair of riverrun crowd proofs (binding and membership) composed on a blinded commitment, so the leaf appears in no public input, and **bound to the recipient**: under any other recipient the verifier refuses them, so the uploaded bytes are useless to a watcher.
+## Built during the hackathon
 
-**The verifier** is riverrun's staged M31 Circle-STARK verifier, split at its Fiat-Shamir seams into stages that each fit one transaction. Every challenge is derived on chain from the sealed bytes; no stage takes client input it could be lied to with.
+Everything from commit `d9ce602` (7 Dec 2026) onwards. `git log d9ce602^..HEAD` shows exactly the hackathon work.
 
-### Instructions
-
-| instruction | who | what it enforces |
-|---|---|---|
-| `initialize` | operator | one mint, one note size, fee (capped at 10%), floor `k_min`; contexts derived from the pool address |
-| `allow` / `revoke` | operator | who may deposit; revoking never traps a note already inside |
-| `deposit` | approved wallet | one note into the vault, one record per commitment |
-| `insert` | anyone | folds the next deposit into the tree, strictly in deposit order |
-| `withdraw` | any relayer | a buffer owned by the verifier program (fixed in code), finalized as settleable, kind crowd and bound; action, round, nullifier and recipient equal to this pool's; a root this program computed covering `>= k_min` live notes; an unspent nullifier |
-| `exit` | anyone, refund to the depositor only | the revealed secret recomputes this deposit's commitment and the named nullifier; full refund, same nullifier as a withdrawal |
-
-Every digest the program accepts is 8 canonical Mersenne-31 limbs. Anything else is refused (`NonCanonical`), so one field element has exactly one encoding and one nullifier account.
-
----
-
-## Trust model
-
-| | trusted? | why |
-|---|---|---|
-| **Soundness** | no signer | the proofs are verified on chain; the root is computed on chain |
-| **Privacy** | no | the proof hides which deposit it is; the relayer and the chain see the nullifier and the recipient only |
-| **Custody** | no | the vault belongs to the pool's program address; no key can move a note directly |
-| **The relayer** | no | the recipient is bound into the proofs; a relayer can only deliver to it or not at all |
-| **The operator** | for the allowlist | it decides who may deposit; it cannot publish a root, approve a payout, or block an exit |
-| **The two programs** | yes | their code and their upgrade authorities (devnet: the author's key) |
-
-**Post-quantum, precisely.** Everything that authorizes a payout is a hash: the commitment, the nullifier, the on-chain tree, and the STARK the chain verifies. Spending a note needs no elliptic-curve signature from its owner. What remains classical is Solana's own transaction signatures (the relayer's fee payment, a depositor's deposit, the operator's allowlist), which can neither redirect a payout nor forge one.
-
-**What the anonymity set is.** The deposits under the root a withdrawal names, minus public exits. It counts deposits, not people: the operator, who controls the allowlist, could fill it with its own notes. riverrun's ruler measures effective anonymity instead of advertising it: on a live Solana mainnet pool, an advertised `k = 30` was worth an effective 6.5, and a lone depositor exactly 1.
-
-**Known limits.** An exit reveals the note's secret in its transaction; if that transaction does not land, resend it at once (a copied secret would need a full ~200-transaction verification to be used). Only the last 16 roots are accepted, so a proof older than 16 deposits must be remade. Verification costs about 213 transactions and ~1.37 SOL of buffer rent up front (returned on close); Solana's 4 KB transactions, live since September 2026, would cut the upload part about fourfold.
-
-**Not audited.** Devnet only. An external audit and production review come before mainnet.
-
----
-
-## Measured results
-
-| | |
+| Built during the hackathon | Where |
 |---|---|
-| program tests (LiteSVM) | **9 passing**, each refusal asserting its error code |
-| end to end, nothing mocked (LiteSVM, three runs) | 213 verification transactions, heaviest **1,208,835 to 1,209,378 CU** (86.4% of the 1.4M cap) |
-| `insert`, per leaf | 3 transactions, at most 950,226 CU each |
-| `withdraw` / `exit` | 35,134 to 41,134 / 65,490 to 68,470 CU (LiteSVM, three runs); 25,836 CU for the devnet withdrawal |
-| proofs | binding 109,377 B + membership 84,257 B, proved in 4,986 ms on a laptop (devnet run) |
-| on Solana devnet | 239 transactions in 703 s, 213 of them on-chain verification |
-| relayer + CLI on a local validator | withdrawal through the relayer in 216 transactions, clean wallet `0 -> 980,300` holding no SOL |
-| riverrun on Stellar mainnet, prior work | [post-quantum membership proof verified on chain, 11 Aug 2026](https://stellar.expert/explorer/public/tx/9f776be5c0f96cd847c923a286bd7b06b4fbf48c395e85497ac4befebcf35084) |
+| The market program: sealed tickets, a sealed position in one transaction, results and payouts signed with Falcon and checked on chain, fixed-share claims, sweep, refunds | `programs/vineland-market` |
+| Rounds: an oracle that opens a market when it is asked for, seeds one position of its own per side, reads the start and finish prices and signs the result. Four round lengths on three assets, short rounds settled on one-second candles | `client/src/bin/vsm.rs`, `client/src/market.rs` |
+| The engine's HTTP API | `client/src/bin/vsm-node.rs` |
+| The collector that pays the correct side from time-locked notes | `bot/autocollect.mjs` |
+| The trader's Falcon key in the browser | `falcon-wasm` |
+| The site: market selector, order ticket, sealed book, one-tap positions, practice mode, the embed and the builders' page | `app/` |
+| The copy-bot adversary and its recorded run | `bot/`, `docs/copycat-live-2026-12-07.json` |
 
----
+What it stands on, built before: the Vineland privacy layer (a shielded pool, a Circle-STARK verifier on Solana and its relayer;
+commits of 27 Oct to 2 Nov 2026, described in [`VINELAND.md`](VINELAND.md)). The market program can take a position paid through
+it, which hides the wallet as well as the side.
 
-## Built during IslandHack V5
+The program source also carries a fee on each pool, 200 basis points (commit `600297d`). It is not switched on in this devnet
+deployment.
 
-| before the hackathon | during the hackathon (19 Oct to 11 Nov 2026) |
-|---|---|
-| riverrun: Poseidon2-M31 Circle-STARK relations, hiding crowd proofs, the anonymity ruler | `vineland-pool`: the Solana program, first with a committee, then committee-free with the on-chain tree |
-| riverrun rounds on Solana devnet | riverrun's staged on-chain verifier and its recipient binding, deployed to devnet |
-| Vineland on Stellar: membership verifier on mainnet | `vineland-client`: notes, proving, staged verification, the relayer service, the CLI, the devnet runs |
+## What a position reveals
 
----
+| | An open market | fastflow |
+|---|---|---|
+| Which side you took | Public the moment you trade | Hidden until the round ends |
+| How the pool is splitting | Public, live | Hidden until the round ends, from the operator too |
+| Trading at the last second | Possible | Not possible: the book locks before the start |
+| That you took a position | Public | Public: your wallet pays for it |
+| A position that expired | Public | Never opened |
 
-## Business model
+## Security
 
-A one-time **1.97% protocol fee** on each private payout, enforced by the program and paid to the pool's treasury. Reclaiming your own note is free. One fee, on the value that actually moves privately, with no subscription to start.
+A code review on 8 Dec 2026, not an audit. It produced two lists.
 
-Who pays it: businesses paying suppliers, payroll and partners in stablecoins, treasuries moving between venues, and platforms that settle on behalf of their users. All of them need payments that are verifiable without publishing their counterparties.
+**Checked and sound**
 
----
+- In the program (`programs/vineland-market/src/lib.rs`):
+  - A payout signature binds the market, the commitment and the destination, so a copied signature cannot redirect a payout.
+  - A position cannot be claimed twice or before the result.
+  - A result signature binds the market and the outcome, and the market address includes its authority and id, so a result cannot
+    be replayed on another market.
+  - Shares cannot overdraw the pool.
+  - The pool account, ticket, mint and trader key of every instruction are pinned.
+- In the node: request fields are validated as base58, hex or integers and passed as arguments (no shell), bodies are capped at
+  24 KiB, and it only forwards setup transactions it issued itself.
+- In the page: no HTML sinks, the message handler checks its origin, and the public site no longer accepts a node address from a
+  link.
 
-## Roadmap
+**Known and not fixed yet**
 
-1. **4 KB transactions** for the proof upload, and a hosted relayer with its fee.
-2. **KYC credentials** through the Solana Attestation Service instead of an operator-held allowlist.
-3. **Proving in the browser**: the riverrun prover already compiles to WebAssembly.
-4. **Real devnet USDC**, then production review, external audit, mainnet.
+This is a devnet relayer holding test dollars. Each item is on the list before real money.
 
----
+1. The order route identifies the paying wallet by address only, so orders must be signed by that wallet before this holds anything
+   of value.
+2. The automatic-payout note for a position can be replaced by another caller while it waits.
+3. `seal_ticket` in the program does not check the lock time. The path is reachable only by allowlisted pool depositors; the
+   one-transaction path used by the site does check it.
+4. The relayer's fee spending is rate-limited per wallet setup but not capped per route.
+5. Keys of the browser wallet live in the browser's local storage.
+
+The limits below belong here too: one oracle key, one price source per round length, the node, the oracle and the collector on one
+machine, and payouts that are not private.
+
+## Limits, stated plainly
+
+- The time lock rests on the drand network: opening a side early would take most of that network acting together.
+- After a round ends, the node that pays the correct side can read the side of every position that asked to be paid on its own, the
+  expired ones included.
+- Only the correct side opens its positions, so a position that never opens was most likely on the other side.
+- Position size is fixed per pool: a market reads it from the Vineland pool it names (the note less the fee). Markets opened
+  since 8 Dec 2026 name a pool with a $100 note and no fee
+  ([`GZH4yfcg…`](https://explorer.solana.com/address/GZH4yfcgYwMmQq7gj1VSixeDmKV8BAQSzGN1EZLjSVsp?cluster=devnet)), so a position
+  is $100 and each one is its own transaction. An order of ten ($1,000) sealed in 15.3 s in a one-minute round; the page fills ten
+  at most. Free-form sizes need positions of variable size paid pro rata, which is a program change. Every other measurement in
+  this README was taken on the first pool, whose position was $0.98.
+- A payout is not private. It lands in the token account that paid for the position
+  (`app/src/autocollect.js`, `vsm.rs` `destination`), and the claim names the ticket, so the two are linked on chain even though
+  the program would pay any account the trader's Falcon key signs for. Shielding winnings means claiming into the Vineland pool
+  and withdrawing from its anonymity set later: whole notes need no program change, and it is not built.
+- A position cannot be sold before the round ends. It is a sealed parimutuel pool, not an order book: there is no price to sell at
+  until the sides open.
+- There is one price source per round length and one oracle key. The node, the oracle and the collector run on one machine today.
+- Markets are created one at a time. A market nobody was watching took 34 s to accept its first position in one run and 94 s in
+  another, and several ten-second markets watched at once fall behind.
+- Wallets: the browser wallet, Phantom, Solflare or any other Wallet Standard wallet. On a phone the page opens itself inside
+  the Phantom or Solflare app (each wallet's documented browse link). The own-wallet path (connect, the one approval, a sealed
+  position, settlement) was run end to end on the live site with a Wallet Standard wallet driven by a script, not yet with the
+  real Phantom or Solflare apps. Solflare's extension was seen on 8 Dec 2026 refusing to sign for this site ("Scam site
+  detected") because it had not reviewed the address yet; the page says so when it happens.
+- The relayer pays for every position. The node caps new wallets at 60 an hour and 12 per address; nothing caps positions from a
+  wallet that is already set up.
+- The browser wallet's key lives in the browser's storage. Clearing the browser loses it.
+- Rent of ticket and market accounts is not reclaimed yet. No audit. Test network, test dollars.
 
 ## Run it
 
-Prerequisites: the Solana toolchain with `cargo-build-sbf`. riverrun is a git dependency pinned to `ce5e8c7` of [`feat/staged-onchain-verifier`](https://github.com/Galmanus/mirror-pool/tree/feat/staged-onchain-verifier); Cargo fetches it.
+Each block starts from the repository root.
+
+The program and its tests. The tests load the compiled program, so it is built first:
 
 ```bash
-# the program and its tests
-cd programs/vineland-pool && cargo-build-sbf && cargo test --release
-
-# the verifier exactly as deployed on devnet
-solana program dump -u devnet 8vPHUTH27WXYNvNoaBTJGWWceNSVrNXHZSTYkaywkcYo /tmp/riverrun_m31_verifier.so
-
-# client tests, then the committee-free end to end with real proofs (needs --release)
-cd ../../client && cargo test --release --lib
-RIVERRUN_VERIFIER_SO=/tmp/riverrun_m31_verifier.so cargo test --release --test committee_free -- --ignored --nocapture
-
-# the whole system on a local validator: CLI + relayer + both programs
-RIVERRUN_VERIFIER_SO=/tmp/riverrun_m31_verifier.so scripts/local_e2e.sh
-
-# the committee-free flow on devnet (funds every role from the default CLI wallet; needs ~2 SOL there)
-cargo run --release --bin devnet_committee_free
+cd programs/vineland-market && cargo-build-sbf && cargo test
 ```
 
----
+The engine: the CLI and oracle (`vsm`), the node (`vsm-node`) and their tests:
 
-## Links
+```bash
+cd client && cargo build --bin vsm --bin vsm-node && cargo test --bin vsm --bin vsm-node
+```
 
-- Vineland: https://vineland.app
-- riverrun, the proof engine: https://github.com/Galmanus/mirror-pool
-- Pool program (devnet): `3W1FD5Q1ELFzVAoJUasSj3aZGmgs4zrRdgfZZV1K5VXi`
-- Verifier program (devnet): `8vPHUTH27WXYNvNoaBTJGWWceNSVrNXHZSTYkaywkcYo`
+The site. `pnpm wasm` compiles the trader's Falcon key for the browser and needs `wasm-pack`; its output is not in the repo, so it
+runs before the first `pnpm dev` or `pnpm build`:
 
-Built by Manuel Guilherme, Brazil. MIT licensed.
+```bash
+cd app && pnpm install && pnpm wasm
+pnpm dev      # add ?practice=1 to the market's address to try it without a node
+pnpm build    # vite build: the landing page, the market and the builders' page, into app/dist
+```
+
+The JS unit tests:
+
+```bash
+node --test app/src/market.test.mjs app/src/landed.test.mjs
+```
+
+The whole stack against devnet (the RPC door, the node, the oracle, the collector and a tunnel):
+
+```bash
+(cd bot && pnpm install)
+scripts/sealed-stack.sh install     # copies the built engine out of the build tree
+scripts/sealed-stack.sh start
+scripts/sealed-stack.sh status
+scripts/sealed-stack.sh stop
+```
+
+The engine expects its keys and state under `~/.vineland/devnet/sealed`. None of that is in the repo, so building and testing work
+from a fresh clone, and running the stack needs devnet state of your own. `start` also needs `cloudflared` (the script looks in
+`~/.vineland/bin/cloudflared`, or takes `CLOUDFLARED=/path/to/cloudflared`), and unless it is run with `REPUBLISH=0` it starts a
+watcher that redeploys the site's node address to the Vercel project linked on that machine.
+
+## Repository map
+
+| Path | What it holds |
+|---|---|
+| `programs/` | `vineland-market`, the market program and its tests. `vineland-pool` and `vineland-groth16` are the pool and a Groth16 verifier of the privacy layer, built before |
+| `client/` | The engine, in Rust: `vsm` (the CLI and the rounds oracle), `vsm-node` (the HTTP API and relayer) and `market.rs`, beside the privacy layer's client, relayer and CLI |
+| `bot/` | The collector (`autocollect.mjs`), the copy-bot adversary (`copycat.mjs`) and the keep-alive RPC door the stack runs behind (`rpc-proxy.mjs`) |
+| `falcon-wasm/` | The trader's Falcon (FN-DSA-512) key for the browser: key generation, the commitment and the payout signature |
+| `app/` | The site: the landing page, the market and the builders' page |
+| `dashboard/` | The dashboard of the privacy layer, built before |
+| `docs/` | The recorded copy-bot run, the design specs and plans of this build, the brand mark, and the privacy layer's run records and deck |
+| `scripts/` | `sealed-stack.sh` runs the whole stack on one machine. `local_validator.sh` runs the privacy layer's demo on a local validator |
+
+[`VINELAND.md`](VINELAND.md) describes the privacy layer underneath.
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).

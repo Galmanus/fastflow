@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { node } from "../node.js";
-import { money, sideName, onChain, tx, payRange, lots, quick } from "../market.js";
+import { money, sideName, onChain, tx, payRange, lots, quick, book } from "../market.js";
 import { useTickets } from "../tickets.js";
 import { current, playWallet } from "../wallet.js";
 import { asksWallet, finishSetup, placeCall, topUp, warmingUp } from "../play.js";
@@ -187,10 +187,9 @@ export default function Slip({ asset, next, length, wallet, balance, idle }) {
   // else for the tap about to be made. The pool is split between winners nobody can count.
   let pays = null;
   if (next && Number(next.pot) > 0) {
-    const seed = Number(next.seed_per_side ?? 1);
-    const pool = Number(next.pot);
-    const count = Number(next.sealed_count);
     const held = { yes: placed.filter((x) => x.side === "yes").length, no: placed.filter((x) => x.side === "no").length };
+    // an order is in the pool before the next reading of the market says so
+    const { pool, count, seed } = book(next, placed.length);
     if (placed.length)
       pays = ["yes", "no"]
         .filter((side) => held[side])

@@ -3,7 +3,7 @@ import { node, boot, probe, practiceReason } from "./node.js";
 import { useNow, now } from "./clock.js";
 import { isActive, somebody } from "./active.js";
 import { view, ASSETS, assetOf, isRound, span, whole } from "./market.js";
-import { useWallet } from "./wallet.js";
+import { useWallet, arriving } from "./wallet.js";
 import { useBalance, settleSending, warmUp } from "./play.js";
 import { useTickets } from "./tickets.js";
 import Stage from "./ui/Stage.jsx";
@@ -108,6 +108,8 @@ export default function App() {
   // first position takes a second or two instead of waiting on the setup.
   useEffect(() => {
     if (mode !== "live") return;
+    // sent here from Phantom's or Solflare's own browser: that wallet is the one to set up
+    if (arriving()) return;
     if (somebody()) return void warmUp();
     addEventListener("sealed-here", warmUp, { once: true });
     return () => removeEventListener("sealed-here", warmUp);
@@ -198,7 +200,7 @@ export default function App() {
             </ol>
           )}
           {!EMBED && <Learn />}
-          <Purse wallet={wallet} balance={balance} live={mode === "live"} />
+          <Purse wallet={wallet} balance={balance} live={mode === "live"} embed={EMBED} />
         </div>
       </nav>
 

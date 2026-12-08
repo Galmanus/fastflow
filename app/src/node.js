@@ -12,7 +12,10 @@ import { isActive } from "./active.js";
 
 const params = new URLSearchParams(location.search);
 const FORCED = params.get("practice") === "1" || params.get("mock") === "1" || import.meta.env.VITE_MOCK === "1";
-let base = (params.get("node") || import.meta.env.VITE_NODE_URL || "").replace(/\/$/, "");
+// A node named in the address is honoured only where a developer runs the page. On the public
+// site such a link would hand a visitor's wallet to whatever server the link names.
+const LOCAL = import.meta.env.DEV || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+let base = ((LOCAL && params.get("node")) || import.meta.env.VITE_NODE_URL || "").replace(/\/$/, "");
 let impl = null;
 let mode = "loading"; // loading | live | practice
 let why = null; // forced | offline | engine
@@ -44,7 +47,7 @@ async function call(method, path, body, ms = 20000) {
       });
     } catch {
       // No answer at all (offline, a timeout, the tunnel): whether it arrived is not known.
-      throw Object.assign(new Error("Could not reach Fast Flow."), { code: null, unanswered: true });
+      throw Object.assign(new Error("Could not reach fastflow."), { code: null, unanswered: true });
     }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {

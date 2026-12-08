@@ -3,9 +3,10 @@
 //   The play wallet: an Ed25519 key this browser makes on the first tap (WebCrypto), so
 //   anyone can play in seconds with nothing installed. It holds devnet play money only.
 //
-//   Your own wallet: Solflare first, then Phantom, then any Wallet Standard wallet.
-//   Discovery follows the Wallet Standard events (the protocol of @wallet-standard/app
-//   1.1.0, lib/esm/wallets.js) without the dependency.
+//   Your own wallet: Phantom, Solflare, or any other Wallet Standard wallet this browser
+//   has. Discovery follows the Wallet Standard events (the protocol of @wallet-standard/app
+//   1.1.0, lib/esm/wallets.js) without the dependency. A phone's browser has no extensions,
+//   so there the page offers to open itself inside the wallet's own app.
 import { useEffect, useState } from "react";
 import { b58encode } from "./chain.js";
 import { practice } from "./node.js";
@@ -102,18 +103,57 @@ discover();
 const usable = (w) =>
   w?.features?.["standard:connect"] && w.features["solana:signTransaction"] && (w.chains || []).some((c) => c.startsWith("solana:"));
 
-// Solflare's extension refuses to sign anything for a site it has not reviewed ("Scam site
-// detected", seen on this site on 8 Dec 2026) and gives the person no way past it. Until it
-// lets the site through it is not offered: a wallet that cannot sign is not a way in.
-const refuses = (w) => /solflare/i.test(w.name);
+// The two wallets this page names, offered whether or not this browser has them. Found: it
+// connects. Not found on a phone: the page opens inside the wallet's own browser, where the
+// wallet is (each wallet's documented "browse" link, read on 8 Dec 2026:
+// docs.phantom.com/phantom-deeplinks/other-methods/browse and
+// docs.solflare.com/solflare/technical/deeplinks/other-methods/browse). Not found on a
+// computer: where to get it.
+const KNOWN = [
+  { id: "phantom", name: "Phantom", is: /phantom/i, get: "https://phantom.com/download", browse: "https://phantom.com/ul/browse/" },
+  { id: "solflare", name: "Solflare", is: /solflare/i, get: "https://solflare.com/download", browse: "https://solflare.com/ul/v1/browse/" },
+];
+const PHONE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+// The wallet named by the link that brought the visitor here, from a wallet's own browser.
+const ARRIVE = KNOWN.find((k) => k.id === new URLSearchParams(location.search).get("w"))?.id || null;
 
-function pick() {
-  const ws = found.filter(usable).filter((w) => !refuses(w));
-  return ws.find((w) => /phantom/i.test(w.name)) || ws[0] || null;
+/** This page, as a link that says which wallet to connect on arrival. */
+function arrival(id) {
+  const u = new URL(location.href);
+  if (u.pathname === "/") u.pathname = "/app";
+  u.searchParams.delete("embed");
+  u.searchParams.set("w", id);
+  return u.toString();
 }
 
-/** What this browser has: a wallet that can be connected, and one that refuses this site. */
-export const ownWallets = () => ({ usable: !!pick(), refused: found.filter(usable).some(refuses) });
+const named = (w) => KNOWN.find((k) => k.is.test(w.name));
+const wanted = (id) => {
+  const k = KNOWN.find((x) => x.id === id);
+  return found.filter(usable).find((w) => (k ? k.is.test(w.name) : w.name === id)) || null;
+};
+
+/**
+ * The wallets a person can choose here, Phantom and Solflare first: { id, name, found, icon,
+ * open, get }. `open` is set on a phone that does not have the wallet in this browser: the
+ * link that opens this page inside the wallet's app. `get` is where to install it.
+ */
+export function ownWallets() {
+  const ok = found.filter(usable);
+  return [
+    ...KNOWN.map((k) => {
+      const w = ok.find((x) => k.is.test(x.name));
+      const open = !w && PHONE ? `${k.browse}${encodeURIComponent(arrival(k.id))}?ref=${encodeURIComponent(location.origin)}` : null;
+      return { id: k.id, name: k.name, found: !!w, icon: w?.icon || null, open, get: k.get };
+    }),
+    ...ok.filter((w) => !named(w)).map((w) => ({ id: w.name, name: w.name, found: true, icon: w.icon || null, open: null, get: null })),
+  ];
+}
+
+/** True when `wallet` (the wallet in use) is the one a row of ownWallets() stands for. */
+export const sameWallet = (wallet, row) => wallet?.kind === "own" && (named(wallet)?.id || wallet.name) === row.id;
+
+/** A visitor sent here from a wallet's own browser is about to connect it: no other wallet is made meanwhile. */
+export const arriving = () => !!ARRIVE && current()?.kind !== "own";
 
 // The browser wallet, if this browser has one, becomes the wallet in use.
 function fallBack() {
@@ -123,13 +163,16 @@ function fallBack() {
   announce();
 }
 
-/** Connects the person's own wallet. Returns null when this browser has none that can sign here. */
-export async function connectOwn() {
-  const silent = arguments[0]?.silent === true;
-  const w = pick();
+/**
+ * Connects the person's own wallet: the one named by `id` (a row of ownWallets()), or the one
+ * remembered from an earlier visit. Returns null when this browser does not have it.
+ */
+export async function connectOwn({ id, silent } = {}) {
+  const kept = read(KEY);
+  const w = id ? wanted(id) : kept?.kind === "own" ? wanted(named(kept)?.id || kept.name) : null;
   if (!w) {
-    // A wallet remembered from an earlier visit that is no longer offered.
-    if (read(KEY)?.kind === "own") fallBack();
+    // A wallet remembered from an earlier visit that this browser no longer has.
+    if (!id && !silent && kept?.kind === "own") fallBack();
     return null;
   }
   const r = await w.features["standard:connect"].connect(silent ? { silent: true } : undefined);
@@ -151,11 +194,21 @@ export function disconnectOwn() {
   fallBack();
 }
 
-// A wallet remembered from the last visit reconnects quietly once it shows up.
-addEventListener("sealed-wallets", () => {
+// A wallet remembered from the last visit reconnects quietly once it shows up, and a visitor
+// who came through a wallet's own browser is connected to that wallet (asked once).
+let asked = false;
+function onWallets() {
+  if (active || practice()) return;
   const w = read(KEY);
-  if (w?.kind === "own" && !active && !practice()) connectOwn({ silent: true }).catch(() => {});
-});
+  if (w?.kind === "own") return void connectOwn({ silent: true }).catch(() => {});
+  if (ARRIVE && !asked && wanted(ARRIVE)) {
+    asked = true;
+    connectOwn({ id: ARRIVE }).catch(() => {});
+  }
+}
+addEventListener("sealed-wallets", onWallets);
+// Wallets that registered while this file was still loading, and ones a wallet's browser adds late.
+for (const ms of [0, 400, 1500, 4000]) setTimeout(onWallets, ms);
 
 /** Signs a legacy transaction with the wallet in use and returns the signed bytes. */
 export async function signTransaction(tx) {
@@ -179,8 +232,12 @@ export async function signTransaction(tx) {
     [out] = await sign({ account: active.account, transaction: tx, chain: CHAIN });
   } catch (e) {
     // A wallet that does not list devnet refuses the chain hint; the bytes are the same.
-    if (!/chain/i.test(e?.message || "")) throw e;
-    [out] = await sign({ account: active.account, transaction: tx });
+    if (/chain/i.test(e?.message || "")) [out] = await sign({ account: active.account, transaction: tx });
+    // Solflare's extension was seen on 8 Dec 2026 refusing to sign for this site ("Scam site
+    // detected": it had not reviewed the address yet). Said as it is, with what does work.
+    else if (/solflare/i.test(w.name) && !/reject|denied|cancel|closed/i.test(e?.message || ""))
+      throw new Error("Solflare did not sign this. It blocks sites it has not reviewed yet, and this one is new. Phantom and the browser wallet work here.");
+    else throw e;
   }
   return new Uint8Array(out.signedTransaction);
 }

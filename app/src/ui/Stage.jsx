@@ -123,8 +123,8 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
     you = worth
       ? `If it closes now: ${worth[0] === worth[1] ? cash(worth[0]) : `${cash(worth[0])} to ${cash(worth[1])}`}`
       : mine.length === 1
-        ? `Your ${sideName(mine[0].side).toLowerCase()} ${done ? (ahead ? "was paid" : "expired") : ahead ? "is ahead" : "is behind"}`
-        : `${ahead} of your ${mine.length} positions ${done ? "were paid" : "are ahead"}`;
+        ? `Your ${sideName(mine[0].side).toLowerCase()} ${done ? (ahead ? "closed in the money" : "expired") : ahead ? "is ahead" : "is behind"}`
+        : `${ahead} of your ${mine.length} positions ${done ? "closed in the money" : "are ahead"}`;
   }
 
   // Your side taking the lead, or losing it, is heard as well as seen.

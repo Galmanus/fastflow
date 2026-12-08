@@ -118,6 +118,32 @@ export function payRange(pool, count, seed, own, other) {
   return [Math.floor((own * pool) / many), Math.floor((own * pool) / few)];
 }
 
+/**
+ * The pool and the position count of a round as this device knows them. An order lands on
+ * Solana before the next reading of the market does, so a reading is never taken for less
+ * than the two house seeds plus the `own` positions this device has already sealed.
+ */
+export function book(m, own) {
+  const seed = Number(m.seed_per_side ?? 1);
+  const count = Math.max(Number(m.sealed_count), 2 * seed + own);
+  const pool = Math.max(Number(m.pot), count * Number(m.ticket_amount));
+  return { pool, count, seed };
+}
+
+/**
+ * What this device's positions in one settled round add up to: how many were on the correct
+ * side, how many of those have been paid, what has arrived, what all of them bring back and
+ * what the order nets against everything it cost. Null until the pool has a share to pay.
+ */
+export function settled(m, mine, t) {
+  const p = paid(m, t);
+  if (!p) return null;
+  const won = mine.filter((x) => x.side === m.outcome);
+  const here = won.filter((x) => x.state === "paid").length;
+  const cost = Number(m.ticket_amount) * mine.length;
+  return { won: won.length, paid: here, arrived: here * p.share, back: won.length * p.share, cost, net: won.length * p.share - cost, x: p.x };
+}
+
 /** How many whole positions an amount typed in dollars fills, `cap` at most. */
 export function lots(text, cost, cap) {
   const typed = String(text).replace(/[$\s]/g, "");
@@ -140,7 +166,8 @@ export function ifClosedNow(m, held, lead) {
   const cost = Number(m.ticket_amount) * (held.yes + held.no);
   const other = lead === "yes" ? "no" : "yes";
   if (!held[lead]) return [-cost, -cost];
-  const [lo, hi] = payRange(Number(m.pot), Number(m.sealed_count), Number(m.seed_per_side ?? 1), held[lead], held[other]);
+  const b = book(m, held.yes + held.no);
+  const [lo, hi] = payRange(b.pool, b.count, b.seed, held[lead], held[other]);
   return [lo - cost, hi - cost];
 }
 

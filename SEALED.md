@@ -87,7 +87,7 @@ Everything from commit `d9ce602` (7 Dec 2026) onwards.
 | The copy-bot adversary and its recorded run | `bot/`, `docs/copycat-live-2026-12-07.json` |
 
 What it stands on, built before: the Vineland privacy layer (a shielded pool, a Circle-STARK verifier on Solana and its relayer;
-commits of 27 Oct to 2 Nov 2026, described in `README.md`). The market program can take a position paid through it, which hides the
+commits of 27 Oct to 2 Nov 2026, described in `VINELAND.md`). The market program can take a position paid through it, which hides the
 wallet as well as the side.
 
 ## Why Solana

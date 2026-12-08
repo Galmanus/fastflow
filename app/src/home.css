@@ -1,6 +1,6 @@
 @import "./palette.css";
-/* fastflow, the landing page. Bone paper, ink type, Klein blue for what you act on, gold for
-   what is money. Flat: nothing here pretends to be a toy. */
+/* fastflow, the landing page. A neutral page, ink type, one blue for the way in, and the
+   live market as its one object. */
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Gabarito Variable", system-ui, "Segoe UI", sans-serif;
 }
@@ -95,53 +95,44 @@ p {
 }
 
 .hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 398px;
-  gap: 72px;
-  align-items: center;
-  max-width: 1176px;
-  margin-inline: auto;
-  padding: 72px 28px 96px;
+  position: relative;
+  overflow: clip;
+  padding: 84px 28px 104px;
+  text-align: center;
 }
-.hero__live {
-  display: inline-flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-2);
+.hero > * {
+  position: relative;
 }
-.hero__live i {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--coin);
-  box-shadow: 0 0 0 4px rgba(18, 144, 74, 0.22);
+/* Orders on a floor in perspective, sealed until they cross the line under the words. */
+.hero .hero__flow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
 h1 {
-  max-width: 12ch;
-  margin-top: 18px;
-  font-size: clamp(44px, 6vw, 84px);
-  line-height: 1.02;
-  font-weight: 700;
-  letter-spacing: -0.04em;
-}
-h1 span {
-  color: var(--brand);
+  font-size: clamp(42px, 7.6vw, 104px);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
 }
 .hero__lede {
-  max-width: 50ch;
-  margin-top: 26px;
-  font-size: 21px;
-  line-height: 1.42;
+  max-width: 41em;
+  margin: 28px auto 0;
+  font-size: clamp(19px, 1.85vw, 23px);
+  line-height: 1.4;
   color: var(--ink-2);
+  text-wrap: pretty;
 }
 .hero__go {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 26px;
-  margin-top: 36px;
+  justify-content: center;
+  gap: 28px;
+  margin-top: 34px;
 }
 .cta {
   display: inline-flex;
@@ -176,47 +167,47 @@ h1 span {
   text-decoration: underline;
 }
 .hero__zero {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 24px;
-  margin: 56px 0 0;
-  padding: 22px 0 0;
-  border-top: 1px solid var(--line);
-  list-style: none;
-  font-size: 14.5px;
+  margin-top: 18px;
+  font-size: 15px;
   line-height: 1.4;
   color: var(--ink-2);
 }
-.hero__zero b {
-  display: block;
-  margin-bottom: 3px;
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 600;
-}
 
-.hero__hint {
-  margin-bottom: 14px;
-  text-align: center;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-2);
+/* The market itself, running. The page's one object: everything above it is a caption. */
+.window {
+  max-width: 1176px;
+  margin: 84px auto 0;
+  perspective: 1700px;
+  perspective-origin: 50% 0;
+  animation: arrive 1.3s cubic-bezier(0.2, 0.7, 0.1, 1) both;
 }
-.device {
-  padding: 10px;
-  border-radius: 46px;
-  background: var(--ink);
-  box-shadow:
-    0 40px 80px rgba(29, 29, 31, 0.22),
-    0 8px 20px rgba(29, 29, 31, 0.12);
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(70px);
+  }
 }
-.device iframe {
+/* The market lies back on the same floor and stands up as the page is scrolled to it. */
+.window iframe {
   display: block;
   width: 100%;
-  height: 700px;
+  height: 648px;
   border: 0;
-  border-radius: 36px;
-  background: var(--brand);
+  border-radius: 32px;
+  background: var(--field);
+  transform-origin: 50% 0;
+  transform: rotateX(calc(var(--lie, 0) * 26deg)) scale(calc(1 - var(--lie, 0) * 0.16));
+  will-change: transform;
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 60px 120px -30px rgba(29, 29, 31, 0.28),
+    0 24px 48px -24px rgba(29, 29, 31, 0.18);
+}
+.window figcaption {
+  margin-top: 22px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--ink-2);
 }
 
 .sheet {
@@ -361,14 +352,14 @@ h3 {
 
 @media (max-width: 1040px) {
   .hero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 56px;
-    padding: 48px 28px 72px;
+    padding: 56px 20px 80px;
   }
-  .hero__live-round {
-    width: 100%;
-    max-width: 398px;
-    margin-inline: auto;
+  .window {
+    margin-top: 48px;
+  }
+  .window iframe {
+    height: 880px;
+    border-radius: 26px;
   }
   .top__nav {
     display: none;
@@ -390,14 +381,18 @@ h3 {
     padding-inline: 18px;
   }
   .hero {
-    padding: 32px 18px 56px;
+    padding: 40px 12px 56px;
   }
-  .hero__lede {
-    font-size: 19px;
-  }
+  .hero__lede,
   .hero__zero {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 16px;
+    padding-inline: 8px;
+  }
+  .window {
+    margin-top: 36px;
+  }
+  .window iframe {
+    height: 760px;
+    border-radius: 22px;
   }
   .block {
     padding: 56px 18px;
@@ -415,18 +410,15 @@ h3 {
   html {
     scroll-behavior: auto;
   }
+  .window {
+    animation: none;
+  }
+  .window iframe {
+    transform: none;
+  }
 }
 
 /* Colour only where it means something. */
-h1 {
-  max-width: 13ch;
-}
-h1 span {
-  color: var(--ink-2);
-}
-.hero__live i {
-  background: var(--up);
-}
 .cta {
   color: var(--brand-ink);
 }

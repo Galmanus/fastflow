@@ -2357,3 +2357,84 @@ a.book__seal:hover {
   width: 36px;
   height: 36px;
 }
+
+/* ---- the choice of wallet --------------------------------------------------------------- */
+.connect {
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 15px;
+  font-weight: 600;
+}
+.purse__menu {
+  width: min(344px, calc(100vw - 24px));
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 24px 48px -12px rgba(29, 29, 31, 0.28);
+}
+.wallets {
+  display: grid;
+  margin: 2px 0;
+  padding: 0;
+  list-style: none;
+}
+.wallets li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  border-top: 1px solid var(--line);
+}
+.wallets li:last-child {
+  border-bottom: 1px solid var(--line);
+}
+.wallets span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.wallets b {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.wallets img {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.wallets small {
+  font-size: 12.5px;
+  color: var(--ink-2);
+}
+.wallets button,
+.wallets a {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: var(--brand-ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.wallets em {
+  flex: none;
+  padding: 0 4px;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--good);
+}
+.purse__say {
+  color: var(--bad) !important;
+}
