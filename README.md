@@ -42,7 +42,7 @@ relayer pays every fee, so a trader never holds SOL. Phantom and Solflare connec
 **What is new.** Everything from commit `d9ce602` (7 Dec 2026) onwards is hackathon work. It stands on the Vineland privacy layer,
 built before ([`VINELAND.md`](VINELAND.md)).
 
-<a id="video"></a>**Video.** VIDEO_LINK
+<a id="video"></a>**Video.** [The 60-second pitch](https://youtu.be/Ufks2E7GqbM) and [the technical walk-through](https://youtu.be/v6p4KU7ANxk).
 
 ## The problem, measured
 
