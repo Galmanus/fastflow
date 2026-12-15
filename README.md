@@ -185,6 +185,13 @@ reads candles for them, and if CoinGecko has no price for a moment nothing stand
 
 **Attribution.** Every market page names the source of the round on screen, "Price data by CoinGecko" linked to the CoinGecko API.
 
+![The first BONK round, 15 Dec 2026: started at $0.0000017990 and closed lower, both prices from CoinGecko](docs/media/bonk-closed.jpg)
+
+The first long-tail round settled on devnet on 15 Dec 2026: BONK/USD from 16:55:05 to 17:00:05 UTC, start
+`1.7989520611013557e-6` and finish `1.7857964134549976e-6` from CoinGecko Pro, closed lower, result signed in transaction
+`5kaHvLjVMCBLifaf3p3agVddxih7Dt4dEHMT6edh4ekQfeNrfcJa4rsGr4FxCykcbtMraiKB16ddh2sxH8GpJyeF` (market
+`GMWJxE2t1fJFuwPL9nii113T234XV4MS4eNwiQMz7taK`).
+
 ## How Solana is used
 
 - **A position is one transaction** and the trader holds no SOL. The relayer pays for it: 610,125 lamports, rent and fee together.
