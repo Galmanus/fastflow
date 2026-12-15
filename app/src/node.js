@@ -97,7 +97,7 @@ function practiceNode() {
   const REVEAL = Math.max(8, Math.round(R / 5));
   const OBS = R >= 120 ? 10 : 3; // seconds between price readings
   const TICKET = 980300;
-  const BASE = { SOL: 59.2, BTC: 47699.6, ETH: 1453.9 };
+  const BASE = { SOL: 59.2, BTC: 47699.6, ETH: 1453.9, BONK: 0.0000018, WIF: 0.1013, JUP: 0.1843 };
   const LIST = (params.get("assets") || "SOL").split(",").filter((a) => BASE[a]);
   const T = () => Date.now() / 1000;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

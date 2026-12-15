@@ -229,6 +229,14 @@ export default function Stage({ asset, assets, onAsset, tiers = [], secs, onSecs
 
       <footer className="stage__foot">
         {r ? <Chips round={r} mine={mine} /> : <p className="chips__note">The positions of each round show up here, sealed.</p>}
+        <p className="stage__source">
+          {secs >= 300
+            ? "This round settles on CoinGecko's price at its start and at its finish. "
+            : "This round settles on Binance one-second candles; rounds of 5 minutes and longer on CoinGecko. "}
+          <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer">
+            Price data by CoinGecko
+          </a>
+        </p>
       </footer>
     </section>
   );

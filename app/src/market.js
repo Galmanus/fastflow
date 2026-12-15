@@ -9,7 +9,15 @@ export const ASSETS = {
   SOL: { name: "Solana", dp: 4 },
   BTC: { name: "Bitcoin", dp: 2 },
   ETH: { name: "Ethereum", dp: 2 },
+  // The long tail: Solana tokens only CoinGecko prices to every digit, so they run the
+  // rounds CoinGecko settles (five minutes and longer), never the one-second candles.
+  BONK: { name: "Bonk", dp: 10, longTail: true },
+  WIF: { name: "dogwifhat", dp: 5, longTail: true },
+  JUP: { name: "Jupiter", dp: 5, longTail: true },
 };
+
+/** The round lengths an asset runs: a long-tail token only those CoinGecko settles. */
+export const tiersFor = (asset, tiers) => (ASSETS[asset]?.longTail ? tiers.filter((s) => s >= 300) : tiers);
 
 export const assetOf = (m) => m.asset || (m.question?.match(/Will (\w+)\/USD/) || [])[1] || "SOL";
 

@@ -325,7 +325,8 @@ fn rounds_view(status: Option<&Value>, demand: i64, t: i64) -> Value {
     let offered = status.map(|s| engine_tiers(Some(s)));
     json!({
         "tiers": offered.as_ref().map(|(tiers, _)| tiers.clone()),
-        "assets": status.map(|s| if s["assets"].is_array() { s["assets"].clone() } else { json!(ASSETS) }),
+        // an oracle that names no assets predates the long tail: it ran the three majors
+        "assets": status.map(|s| if s["assets"].is_array() { s["assets"].clone() } else { json!(&ASSETS[..3]) }),
         "default_secs": offered.as_ref().map(|(_, default_secs)| *default_secs),
         "round_secs": status.map(|s| s["round_secs"].clone()),
         "on_demand": status.is_some_and(|s| s["on_demand"] == true),
@@ -495,7 +496,7 @@ impl PriceLog {
     }
 }
 
-const ASSETS: [&str; 3] = ["SOL", "BTC", "ETH"];
+const ASSETS: [&str; 6] = ["SOL", "BTC", "ETH", "BONK", "WIF", "JUP"];
 
 /// `?asset=` (default SOL), upper-cased, or the 400 to send.
 fn asset_param(a: Option<String>) -> Result<String, Reply> {
@@ -503,7 +504,7 @@ fn asset_param(a: Option<String>) -> Result<String, Reply> {
     if ASSETS.contains(&a.as_str()) {
         Ok(a)
     } else {
-        Err((400, json!({"error": "asset must be SOL, BTC or ETH"})))
+        Err((400, json!({"error": "asset must be SOL, BTC, ETH, BONK, WIF or JUP"})))
     }
 }
 

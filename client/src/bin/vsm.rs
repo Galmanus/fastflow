@@ -216,8 +216,17 @@ struct HouseKey {
     key_hash: String,
 }
 
-/// (symbol, CoinGecko id, Binance USDT pair) for every asset the oracle lists.
-const ASSETS: [(&str, &str, &str); 3] = [("SOL", "solana", "SOLUSDT"), ("BTC", "bitcoin", "BTCUSDT"), ("ETH", "ethereum", "ETHUSDT")];
+/// (symbol, CoinGecko id, Binance USDT pair) for every asset the oracle lists. The long tail
+/// (BONK, WIF, JUP) has no pair here: CoinGecko alone prices it to every digit, so it runs only
+/// the rounds CoinGecko settles and nothing stands in when CoinGecko is silent.
+const ASSETS: [(&str, &str, &str); 6] = [
+    ("SOL", "solana", "SOLUSDT"),
+    ("BTC", "bitcoin", "BTCUSDT"),
+    ("ETH", "ethereum", "ETHUSDT"),
+    ("BONK", "bonk", ""),
+    ("WIF", "dogwifcoin", ""),
+    ("JUP", "jupiter-exchange-solana", ""),
+];
 /// The oracle opens no new market while the operator (who pays market rent) holds less.
 const ORACLE_MIN_OPERATOR_LAMPORTS: u64 = 30_000_000;
 
@@ -239,7 +248,12 @@ fn asset_info(sym: &str) -> (&'static str, &'static str, &'static str) {
         .iter()
         .copied()
         .find(|(s, _, _)| s.eq_ignore_ascii_case(sym))
-        .unwrap_or_else(|| die(&format!("unknown asset {sym}: one of SOL, BTC, ETH")))
+        .unwrap_or_else(|| die(&format!("unknown asset {sym}: one of SOL, BTC, ETH, BONK, WIF, JUP")))
+}
+
+/// Whether the asset has Binance 1-second candles to settle a short round on.
+fn has_candles(sym: &str) -> bool {
+    ASSETS.iter().any(|(s, _, pair)| s.eq_ignore_ascii_case(sym) && !pair.is_empty())
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -2010,7 +2024,7 @@ fn spot(full: bool, fallback: bool) -> Result<(Vec<(&'static str, f64, Option<i6
     }
     let mut px = vec![];
     let mut errs = vec![];
-    for (sym, _, pair) in ASSETS {
+    for &(sym, _, pair) in ASSETS.iter().filter(|a| !a.2.is_empty()) {
         match http
             .get(format!("https://api.binance.com/api/v3/ticker/price?symbol={pair}"))
             .send()
@@ -2030,9 +2044,9 @@ fn spot(full: bool, fallback: bool) -> Result<(Vec<(&'static str, f64, Option<i6
     Ok((px, "binance"))
 }
 
-/// Two-decimal spot, what `vsm price` and the hourly markets use.
+/// Spot to every digit, what `vsm price` prints: two decimals would read BONK as 0.
 fn usd_prices() -> Result<(Vec<(&'static str, f64)>, &'static str), String> {
-    spot(false, true).map(|(px, source)| (px.into_iter().map(|(a, p, _)| (a, p)).collect(), source))
+    spot(true, true).map(|(px, source)| (px.into_iter().map(|(a, p, _)| (a, p)).collect(), source))
 }
 
 /// One reading of an asset's USD price. `ts` is when the source says it last
@@ -2239,7 +2253,11 @@ fn candle_assets(cfg: &RoundCfg, markets: &[MarketEntry], missed: &HashSet<Strin
                 cfg.tiers.iter().any(|x| tier_source(x.secs).is_some() && demand.get(&pair_key(a, Some(x.secs))).is_some_and(|at| t - at <= window))
             })
     };
-    ASSETS.iter().map(|(sym, _, _)| *sym).filter(|a| asked(a) || markets.iter().any(|e| e.asset() == *a && candle_round_open(e, missed, t))).collect()
+    ASSETS
+        .iter()
+        .map(|(sym, _, _)| *sym)
+        .filter(|a| has_candles(a) && (asked(a) || markets.iter().any(|e| e.asset() == *a && candle_round_open(e, missed, t))))
+        .collect()
 }
 
 /// The second a candle read of `asset` starts at: the earliest lock or end one of its
@@ -2447,7 +2465,7 @@ impl RoundCfg {
             }
         }
         if assets.is_empty() {
-            die("--assets needs at least one of SOL, BTC, ETH");
+            die("--assets needs at least one of SOL, BTC, ETH, BONK, WIF, JUP");
         }
         let main = *tiers.iter().find(|t| t.secs == 60).unwrap_or(&tiers[0]);
         RoundCfg { round: main.secs, tiers, reveal, assets, seed: seed as u32, tick: tick as u64, on_demand, warmup: main.warmup, dry: flag(a, "--dry-run") }
@@ -3052,6 +3070,9 @@ fn wanted_rounds(cfg: &RoundCfg, starts: &mut HashMap<(&'static str, i64), i64>,
     let mut out = vec![];
     for asset in cfg.assets.iter().copied() {
         for x in cfg.tiers.iter().copied() {
+            if tier_source(x.secs).is_some() && !has_candles(asset) {
+                continue;
+            }
             let mine = |e: &&MarketEntry| e.round_secs == Some(x.secs) && e.asset() == asset;
             let locks = match cfg.on_demand {
                 None => locks_to_open(t, x.secs),
@@ -3729,6 +3750,20 @@ mod tests {
         // a round of BTC at another length, or of another asset at 10 s, holds no place in this chain
         let others = [round_of("BTC", 120, H + 25), round_of("ETH", 10, H + 25)];
         assert_eq!(wanted_rounds(&cfg, &mut HashMap::new(), &others, &demand, H), vec![(H + 25, "BTC", ten)]);
+    }
+
+    #[test]
+    fn a_long_tail_token_settles_on_coingecko_only() {
+        let cfg = RoundCfg::from_args(&args("oracle --rounds 10,60,300,3600 --reveal 40 --assets SOL,BONK,WIF,JUP --seed 1 --on-demand 60 --tick 8"));
+        assert_eq!(cfg.assets, vec!["SOL", "BONK", "WIF", "JUP"]);
+        let (five_min, hour) = (cfg.tiers[2], cfg.tiers[3]);
+        // asked at every length, BONK gets only the rounds CoinGecko settles
+        let demand = HashMap::from([("BONK:10".to_string(), H), ("BONK:60".to_string(), H), ("BONK:300".to_string(), H), ("BONK:3600".to_string(), H)]);
+        assert_eq!(wanted_rounds(&cfg, &mut HashMap::new(), &[], &demand, H), vec![(H + 60, "BONK", five_min), (H + 120, "BONK", hour)]);
+        // and no candle feed is read for it, even while someone asks a 10 s round of it
+        let ten = HashMap::from([("BONK:10".to_string(), H), ("SOL:10".to_string(), H)]);
+        assert_eq!(candle_assets(&cfg, &[], &HashSet::new(), &ten, H), vec!["SOL"]);
+        assert!(has_candles("SOL") && !has_candles("BONK") && !has_candles("wif") && !has_candles("JUP"));
     }
 
     #[test]

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { node, boot, probe, practiceReason } from "./node.js";
 import { useNow, now } from "./clock.js";
 import { isActive, somebody } from "./active.js";
-import { view, ASSETS, assetOf, isRound, span, whole } from "./market.js";
+import { view, ASSETS, assetOf, isRound, span, whole, tiersFor } from "./market.js";
 import { useWallet, arriving } from "./wallet.js";
 import { useBalance, settleSending, warmUp } from "./play.js";
 import { useTickets } from "./tickets.js";
@@ -136,7 +136,7 @@ export default function App() {
   const listed = (markets || []).filter(isRound);
   const assets = Object.keys(ASSETS).filter((x) => (engine?.assets ? engine.assets.includes(x) : listed.some((m) => assetOf(m) === x)));
   const a = assets.includes(asset) ? asset : assets[0] || "SOL";
-  const tiers = (engine?.tiers?.length ? engine.tiers : [...new Set(listed.map((m) => Number(m.round_secs)))]).slice().sort((x, y) => x - y);
+  const tiers = tiersFor(a, (engine?.tiers?.length ? engine.tiers : [...new Set(listed.map((m) => Number(m.round_secs)))]).slice().sort((x, y) => x - y));
   const len = tiers.includes(secs) ? secs : tiers.includes(engine?.default_secs) ? engine.default_secs : tiers[0] || null;
   // The market asked of the engine is the one on screen, once the choice has rested there:
   // every market asked for is opened and seeded on Solana, so flicking through the tabs asks

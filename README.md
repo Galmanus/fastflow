@@ -7,7 +7,7 @@
 <p align="center"><b>The ten-second market.</b></p>
 
 <p align="center">
-  Buy or sell where Bitcoin, Ethereum or Solana closes next.<br>
+  Buy or sell where Bitcoin, Ethereum, Solana or the Solana long tail (BONK, WIF, JUP) closes next.<br>
   Every order sealed on Solana until its round settles. Every result and payout signed post-quantum.
 </p>
 
@@ -27,12 +27,12 @@
   <img src="docs/media/landing.png" alt="The fastflow landing page with the live market in it" width="880">
 </p>
 
-<p align="center"><sub>Solana devnet. Test dollars: free, worth nothing outside the site. Built for the Solana Foundation Perps and Prediction Markets hackathon.</sub></p>
+<p align="center"><sub>Solana devnet. Test dollars: free, worth nothing outside the site. Built for the Solana Foundation Perps and Prediction Markets hackathon; the long-tail markets for the CoinGecko Long Tail hackathon.</sub></p>
 
 <br>
 
 **What it is.** An instant prediction exchange: buy (long) or sell (short) the next 10 seconds, 1 minute, 5 minutes or 1 hour of
-BTC, ETH or SOL. Each round is a sealed parimutuel pool: nobody can read a side until it settles, so nobody can copy an order or
+BTC, ETH or SOL, or the next 5 minutes or hour of a long-tail Solana token (BONK, WIF, JUP) that CoinGecko settles. Each round is a sealed parimutuel pool: nobody can read a side until it settles, so nobody can copy an order or
 trade against it, and the correct side is paid on its own. Results and payouts are signed with Falcon (FN-DSA-512) and verified
 by the Solana program.
 
@@ -166,7 +166,26 @@ sequenceDiagram
     Note over P: After the reveal window the leftovers are swept
 ```
 
-## Why Solana
+## How Coingecko API is used
+
+CoinGecko is the referee: it decides who is paid in every round of five minutes or longer, and it is the only price source of the
+long-tail markets. All calls are server side, in the oracle (`client/src/bin/vsm.rs`), with the Pro key sent as a header.
+
+| Endpoint | What it does in fastflow | Code |
+|---|---|---|
+| `/simple/price?ids=…&precision=full&include_last_updated_at=true` | Settles a round: the start is the first price CoinGecko publishes at or after the lock `L`, the finish the first at or after the end `E`, each dated by `last_updated_at` within 90 s of its moment. Polled every tick for all six assets in one call. | `spot()`, `usd_observations()` |
+| `/simple/price?ids=…&precision=2` | The live price on the market page and `vsm price`. | `usd_prices()` |
+| `/coins/{id}/market_chart/range` | Price history: dates a missed lock from the five-minute history grid, and fills the chart. | `history_points()` |
+
+**The long tail, and why it needs CoinGecko.** BONK, WIF and JUP are Solana tokens with active markets but prices too small or too
+thin for exchange candles. On 15 Dec 2026 Binance's one-second BONKUSDT candle read `0.00000180`, eight decimals and the same in
+every candle, while CoinGecko gave `1.7988561342407282e-06` with the time it last updated it. A round on BONK settled on candles
+would tie almost every time. So long-tail tokens run only the rounds CoinGecko settles (5 minutes and 1 hour), the oracle never
+reads candles for them, and if CoinGecko has no price for a moment nothing stands in: the round is called off and refunded.
+
+**Attribution.** Every market page names the source of the round on screen, "Price data by CoinGecko" linked to the CoinGecko API.
+
+## How Solana is used
 
 - **A position is one transaction** and the trader holds no SOL. The relayer pays for it: 610,125 lamports, rent and fee together.
   Seven taps measured on 8 Dec 2026 with a browser against the live node took between 2.3 s and 6.1 s from the tap to "sealed".
@@ -192,6 +211,7 @@ Everything from commit `d9ce602` (7 Dec 2026) onwards. `git log d9ce602^..HEAD` 
 | The trader's Falcon key in the browser | `falcon-wasm` |
 | The site: market selector, order ticket, sealed book, one-tap positions, practice mode, the embed and the builders' page | `app/` |
 | The copy-bot adversary and its recorded run | `bot/`, `docs/copycat-live-2026-12-07.json` |
+| The long tail (15 Dec, CoinGecko Long Tail hackathon): BONK, WIF and JUP markets settled on CoinGecko only, and the CoinGecko attribution on the market page | `client/src/bin/vsm.rs`, `app/src/market.js` |
 
 What it stands on, built before: the Vineland privacy layer (a shielded pool, a Circle-STARK verifier on Solana and its relayer;
 commits of 27 Oct to 2 Nov 2026, described in [`VINELAND.md`](VINELAND.md)). The market program can take a position paid through
